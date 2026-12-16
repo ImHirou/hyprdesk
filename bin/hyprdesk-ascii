@@ -1,0 +1,170 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# hyprdesk-ascii [options] [--] <src> [extra tool args…]
+#
+# Runs inside a hyprdesk kitty panel. Renders <src> to the panel's size and keeps it there:
+#   picture → chafa once, redrawn only when the panel is resized (no CPU in between);
+#   GIF     → chafa animation, restarted at the new size on resize;
+#   video   → mpv --vo=tct (adapts to the size itself).
+#
+#   --colors full|256|palette|none   palette = the terminal's 16 colors (kitty theme)
+#   --symbols ascii|block|braille    --fit contain|fill    --fps N (video, default 15)
+#   --tool chafa|jp2a                --command '<sh using ${COLUMNS} ${LINES}>'
+#   --icat --px WxH                  show the picture with kitten icat (image elements);
+#                                    --fit cover|contain|fill scales it to WxH pixels first
+
+colors=full symbols= fps= fit=contain tool=chafa command= icat= px=
+while [ $# -gt 0 ]; do
+    case $1 in
+        --colors) colors=$2; shift 2 ;;
+        --symbols) symbols=$2; shift 2 ;;
+        --fps) fps=$2; shift 2 ;;
+        --fit) fit=$2; shift 2 ;;
+        --tool) tool=$2; shift 2 ;;
+        --command) tool=custom; command=$2; shift 2 ;;
+        --icat) icat=1; shift ;;
+        --px) px=$2; shift 2 ;;
+        --) shift; break ;;
+        -*) echo "hyprdesk-ascii: unknown option $1" >&2; exit 2 ;;
+        *) break ;;
+    esac
+done
+[ $# -ge 1 ] || { echo "usage: hyprdesk-ascii [options] [--] <src> [args…]" >&2; exit 2; }
+src=$1
+shift
+[ -r "$src" ] || { echo "hyprdesk-ascii: cannot read $src" >&2; exit 1; }
+
+dir=${XDG_RUNTIME_DIR:-/tmp}/hyprdesk
+inst=${HYPRDESK_INSTANCE:-ascii-$$}
+
+size() {
+    # shellcheck disable=SC2046
+    set -- $(stty size 2>/dev/null)
+    LINES=${1:-0}
+    COLUMNS=${2:-0}
+    export LINES COLUMNS
+}
+
+# the panel may still be settling its size when we start
+wait_size() {
+    i=0
+    size
+    while [ "$COLUMNS" -le 0 ] && [ $i -lt 40 ]; do
+        sleep 0.05
+        i=$((i + 1))
+        size
+    done
+}
+
+hold() {
+    # sleep in the background so a resize (WINCH trap) interrupts the wait at once
+    while :; do
+        sleep 86400 &
+        wait $!
+        kill $! 2>/dev/null
+    done
+}
+
+chafa_opts() {
+    o="-f symbols --polite=on"
+    case $colors in
+        full) o="$o -c full" ;;
+        256) o="$o -c 256" ;;
+        palette) o="$o -c 16" ;;
+        none) o="$o -c none" ;;
+    esac
+    [ -n "$symbols" ] && o="$o --symbols $symbols"
+    [ "$fit" = fill ] && o="$o --stretch"
+    echo "$o"
+}
+
+lower=$(printf '%s' "$src" | tr '[:upper:]' '[:lower:]')
+case $lower in
+    *.gif) kind=anim ;;
+    *.mp4|*.mkv|*.webm|*.mov|*.avi|*.m4v|*.ogv) kind=video ;;
+    *) kind=image ;;
+esac
+
+printf '\033[?25l'
+
+# --- picture via kitten icat (image elements) ---------------------------------------------
+if [ -n "$icat" ]; then
+    W=${px%x*}
+    H=${px#*x}
+    out="$dir/$inst.png"
+    mkdir -p "$dir"
+    case $fit in
+        cover) magick "$src" -resize "${W}x${H}^" -gravity center -extent "${W}x${H}" "$out" ;;
+        fill) magick "$src" -resize "${W}x${H}!" "$out" ;;
+        *) magick "$src" -resize "${W}x${H}" -background none -gravity center -extent "${W}x${H}" "$out" ;;
+    esac || { echo "hyprdesk-ascii: cannot scale $src (ImageMagick)" >&2; exit 1; }
+    draw_icat() {
+        size
+        printf '\033[2J\033[H'
+        kitten icat --clear >/dev/null 2>&1
+        kitten icat --stdin=no --scale-up --align=center --place "${COLUMNS}x${LINES}@0x0" "$out"
+        printf '\033[?25l'
+    }
+    wait_size
+    trap 'draw_icat' WINCH
+    trap 'rm -f "$out"; exit 0' TERM HUP INT
+    draw_icat
+    hold
+fi
+
+# --- video: mpv draws text frames itself ---------------------------------------------------
+if [ "$kind" = video ] && [ "$tool" != custom ]; then
+    set -- --vo=tct --vo-tct-algo=half-blocks --really-quiet --no-audio --input-terminal=no \
+        --loop-file=inf --hwdec=auto-copy --vf="fps=${fps:-15}" "$@"
+    [ "$colors" = 256 ] && set -- --vo-tct-256=yes "$@"
+    exec mpv "$@" -- "$src"
+fi
+
+# --- still picture: draw once, redraw on resize ---------------------------------------------
+render() {
+    size
+    case $tool in
+        chafa)
+            # shellcheck disable=SC2046
+            art=$(chafa $(chafa_opts) --animate=off --align=mid,mid --view-size="${COLUMNS}x${LINES}" \
+                --size="${COLUMNS}x${LINES}" "$@" -- "$src") ;;
+        jp2a)
+            art=$(jp2a --size="${COLUMNS}x${LINES}" --colors "$@" "$src") ;;
+        custom)
+            art=$(sh -c "$command") ;;
+    esac
+    # no trailing newline: the last row must not scroll the panel
+    printf '\033[2J\033[H%s\033[?25l' "$art"
+}
+
+if [ "$kind" = image ] || [ "$tool" != chafa ]; then
+    wait_size
+    trap 'render "$@"' WINCH
+    render "$@"
+    hold
+fi
+
+# --- GIF: chafa animates; restart it at the new size on resize -------------------------------
+restart=0
+child=
+trap 'restart=1; [ -n "$child" ] && kill $child 2>/dev/null' WINCH
+trap '[ -n "$child" ] && kill $child 2>/dev/null; exit 0' TERM HUP INT
+wait_size
+while :; do
+    size
+    printf '\033[2J\033[H'
+    # shellcheck disable=SC2046
+    chafa $(chafa_opts) --duration=inf --align=mid,mid --view-size="${COLUMNS}x${LINES}" --size="${COLUMNS}x${LINES}" \
+        "$@" -- "$src" &
+    child=$!
+    wait $child
+    while [ $restart = 0 ] && kill -0 $child 2>/dev/null; do
+        wait $child
+    done
+    if [ $restart = 1 ]; then
+        restart=0
+        wait $child 2>/dev/null
+        continue
+    fi
+    exit 1
+done

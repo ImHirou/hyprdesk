@@ -1,0 +1,214 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# hyprdesk — command line for the hyprdesk plugin running inside Hyprland.
+
+dir=${XDG_RUNTIME_DIR:-/tmp}/hyprdesk
+log="$dir/log"
+
+usage() {
+    cat <<'EOF'
+usage: hyprdesk <command> [args]
+
+  pause|resume|toggle|force|stop|start|restart [target]
+                     target: all (default), <id>, @tag, wallpaper, or a comma list
+  flag <name> on|off set a flag for rules ("flag:<name>"), e.g. idle, locked
+  status             elements, states, rules, flags
+  log [-f]           last lines of the log (-f: follow)
+  prepare <file|url> [--box WxH | --element <id>] [--fps 30] [--codec h264|hevc]
+                     [--fit cover|contain] [--sw] [--force] [-o out.mp4]
+                     transcode a video for an element (VA-API by default); prints the path
+  kill-all           emergency: stop every hyprdesk process
+EOF
+}
+
+die() {
+    echo "hyprdesk: $*" >&2
+    exit 1
+}
+
+# arguments end up inside a Lua string: allow only plain words
+check_word() {
+    case $1 in
+        ''|*[!A-Za-z0-9_@:,.-]*) die "bad argument '$1'" ;;
+    esac
+}
+
+lua_cli() {
+    command -v hyprctl >/dev/null || die "hyprctl not found"
+    a=${2-}
+    b=${3-}
+    out=$(hyprctl repl "return require('hyprdesk').cli('$1', '$a', '$b')" 2>&1) || die "$out"
+    printf '%s\n' "$out"
+    case $out in
+        error:*|*"module 'hyprdesk' not found"*) return 1 ;;
+    esac
+}
+
+kill_all() {
+    # first let the plugin stop its elements (otherwise it would restart them)
+    hyprctl eval 'pcall(function() require("hyprdesk").shutdown() end)' >/dev/null 2>&1
+    sleep 0.3
+    n=0
+    for f in "$dir"/*.pid; do
+        [ -e "$f" ] || continue
+        inst=$(basename "$f" .pid)
+        pid=$(cat "$f" 2>/dev/null)
+        case $pid in ''|*[!0-9]*) rm -f "$f"; continue ;; esac
+        if tr '\0' '\n' <"/proc/$pid/environ" 2>/dev/null | grep -qx "HYPRDESK_INSTANCE=$inst"; then
+            kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null
+            kill -CONT -- "-$pid" 2>/dev/null
+            n=$((n + 1))
+        fi
+        rm -f "$f"
+    done
+    rm -f "$dir"/*.token "$dir"/*.pause "$dir"/*.png
+    pkill -f -- '--instance-group=hyprdesk-' && n=$((n + 1))
+    pkill -f -- 'awww-daemon --namespace \.hyprdesk-' && n=$((n + 1))
+    echo "kill-all: signalled $n process group(s)"
+}
+
+# --- prepare ------------------------------------------------------------------------------
+
+even() {
+    echo $(( ($1 + 1) / 2 * 2 ))
+}
+
+prepare() {
+    src= box= element= fps=30 codec=h264 fit=cover out= sw= force=
+    while [ $# -gt 0 ]; do
+        case $1 in
+            --box) box=$2; shift 2 ;;
+            --element) element=$2; shift 2 ;;
+            --fps) fps=$2; shift 2 ;;
+            --codec) codec=$2; shift 2 ;;
+            --fit) fit=$2; shift 2 ;;
+            --sw) sw=1; shift ;;
+            --force) force=1; shift ;;
+            -o) out=$2; shift 2 ;;
+            -h|--help) usage; exit 0 ;;
+            -*) die "prepare: unknown option $1" ;;
+            *) [ -z "$src" ] || die "prepare: one input only"; src=$1; shift ;;
+        esac
+    done
+    [ -n "$src" ] || die "prepare: no input (file or link)"
+    case $codec in h264|hevc) ;; *) die "prepare: --codec h264 or hevc" ;; esac
+    case $fit in cover|contain) ;; *) die "prepare: --fit cover or contain" ;; esac
+    case $fps in ''|*[!0-9]*) die "prepare: --fps must be a whole number" ;; esac
+    command -v ffmpeg >/dev/null || die "ffmpeg not found"
+    cache=${XDG_CACHE_HOME:-$HOME/.cache}/hyprdesk
+    mkdir -p "$cache"
+
+    if [ -n "$element" ]; then
+        check_word "$element"
+        box=$(lua_cli box "$element") || exit 1
+    fi
+
+    case $src in
+        *://*)
+            command -v yt-dlp >/dev/null || die "yt-dlp not found"
+            # formats the UHD 630 decodes in hardware; never AV1
+            format='bestvideo[height<=?1080][vcodec^=avc1]/bestvideo[height<=?1080][vcodec^=vp09]/best[height<=?1080][vcodec!^=av01]'
+            echo "hyprdesk: downloading $src" >&2
+            src=$(yt-dlp -q --no-warnings -f "$format" -o "$cache/dl-%(id)s.%(ext)s" --print after_move:filepath "$src") ||
+                die "download failed"
+            ;;
+    esac
+    [ -r "$src" ] || die "cannot read $src"
+
+    dims=$(ffprobe -v error -select_streams v:0 -show_entries stream=width,height -of csv=s=x:p=0 "$src") ||
+        die "ffprobe failed on $src"
+    dims=${dims%%[!0-9x]*}
+    iw=${dims%x*}
+    ih=${dims#*x}
+    [ -n "$box" ] || box="${iw}x${ih}"
+    case $box in *[0-9]x[0-9]*) ;; *) die "bad --box '$box' (expected WxH)" ;; esac
+    W=$(even "${box%x*}")
+    H=$(even "${box#*x}")
+
+    # scaled size before the crop (cover) or the final size (contain)
+    set -- $(awk -v iw="$iw" -v ih="$ih" -v W="$W" -v H="$H" -v fit="$fit" 'BEGIN {
+        sx = W / iw; sy = H / ih
+        s = (fit == "cover") ? (sx > sy ? sx : sy) : (sx < sy ? sx : sy)
+        w = int(iw * s / 2 + 0.5) * 2; h = int(ih * s / 2 + 0.5) * 2
+        if (fit == "cover") { if (w < W) w = W; if (h < H) h = H }
+        print w, h }')
+    sw2=$1
+    sh2=$2
+    if [ "$fit" = contain ]; then W=$sw2; H=$sh2; fi
+
+    if [ -z "$out" ]; then
+        key=$(printf '%s|%s|%s|%s|%s|%s|%s' "$(realpath "$src")" "$(stat -c %s-%Y "$src")" "$W" "$H" "$fps" "$codec" "$fit" |
+            sha1sum | cut -c1-16)
+        out="$cache/$key.mp4"
+    fi
+    if [ -e "$out" ] && [ -z "$force" ]; then
+        echo "$out"
+        return 0
+    fi
+    tmp="$out.part.mp4"
+
+    echo "hyprdesk: $src (${iw}x${ih}) → ${W}x${H} @ ${fps} fps, $codec, $fit" >&2
+    if [ -z "$sw" ]; then
+        crop=
+        [ "$fit" = cover ] && crop=",crop=$W:$H"
+        ffmpeg -hide_banner -loglevel error -stats -y \
+            -init_hw_device vaapi=va:/dev/dri/renderD128 -filter_hw_device va \
+            -hwaccel vaapi -hwaccel_output_format vaapi -hwaccel_device va -i "$src" \
+            -vf "scale_vaapi=w=$sw2:h=$sh2:format=nv12,hwdownload,format=nv12,fps=$fps$crop,hwupload" \
+            -c:v "${codec}_vaapi" -rc_mode CQP -qp 23 -an -movflags +faststart "$tmp" ||
+            { rm -f "$tmp"; die "VA-API transcode failed (try --sw)"; }
+    else
+        crop=
+        [ "$fit" = cover ] && crop=",crop=$W:$H"
+        enc=libx264
+        [ "$codec" = hevc ] && enc=libx265
+        ffmpeg -hide_banner -loglevel error -stats -y -i "$src" \
+            -vf "fps=$fps,scale=$sw2:$sh2:flags=lanczos$crop" \
+            -c:v "$enc" -crf 20 -preset medium -pix_fmt yuv420p -an -movflags +faststart "$tmp" ||
+            { rm -f "$tmp"; die "transcode failed"; }
+    fi
+    mv -f "$tmp" "$out"
+    echo "$out"
+}
+
+cmd=${1-}
+[ $# -gt 0 ] && shift
+case $cmd in
+    pause|resume|toggle|force|stop|start|restart)
+        target=${1:-all}
+        check_word "$target"
+        lua_cli "$cmd" "$target"
+        ;;
+    flag)
+        [ $# -eq 2 ] || die "usage: hyprdesk flag <name> on|off"
+        check_word "$1"
+        check_word "$2"
+        lua_cli flag "$1" "$2"
+        ;;
+    status)
+        lua_cli status
+        ;;
+    log)
+        [ -e "$log" ] || die "no log yet ($log)"
+        if [ "${1-}" = -f ]; then
+            exec tail -n 30 -f "$log"
+        fi
+        exec tail -n 50 "$log"
+        ;;
+    prepare)
+        prepare "$@"
+        ;;
+    kill-all)
+        kill_all
+        ;;
+    scene)
+        die "scenes arrive in v0.2"
+        ;;
+    ''|-h|--help|help)
+        usage
+        ;;
+    *)
+        usage >&2
+        exit 2
+        ;;
+esac

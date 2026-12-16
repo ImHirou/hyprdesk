@@ -1,0 +1,76 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""hyprdesk-ipc <socket> <command> [args...]
+hyprdesk-ipc <socket> sync-pause <file>
+
+Send one command to mpv's JSON IPC socket (mpvpaper elements in v0.1) and print the reply
+if it is an error. "true"/"false"/numbers are sent as JSON values.
+
+sync-pause reads "yes"/"no" from <file> when it runs and sets mpv's pause to it: hyprdesk
+keeps the file current, so whichever of two racing calls runs last applies the newest state.
+
+    hyprdesk-ipc $XDG_RUNTIME_DIR/hyprdesk/clip@eDP-1.sock set_property pause true
+"""
+import json
+import socket
+import sys
+
+
+def value(arg):
+    if arg in ("true", "false"):
+        return arg == "true"
+    try:
+        return int(arg)
+    except ValueError:
+        pass
+    try:
+        return float(arg)
+    except ValueError:
+        return arg
+
+
+def main():
+    if len(sys.argv) < 3:
+        print(__doc__.strip(), file=sys.stderr)
+        return 2
+    path = sys.argv[1]
+    if sys.argv[2] == "sync-pause":
+        if len(sys.argv) != 4:
+            print(__doc__.strip(), file=sys.stderr)
+            return 2
+        try:
+            with open(sys.argv[3]) as f:
+                want = f.read().strip() == "yes"
+        except OSError as e:
+            print(f"hyprdesk-ipc: {e}", file=sys.stderr)
+            return 1
+        command = ["set_property", "pause", want]
+    else:
+        command = [sys.argv[2]] + [value(a) for a in sys.argv[3:]]
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+            s.settimeout(2)
+            s.connect(path)
+            s.sendall(json.dumps({"command": command, "request_id": 1}).encode() + b"\n")
+            buf = b""
+            while True:
+                chunk = s.recv(4096)
+                if not chunk:
+                    break
+                buf += chunk
+                for line in buf.split(b"\n")[:-1]:
+                    msg = json.loads(line)
+                    if msg.get("request_id") == 1:
+                        if msg.get("error") != "success":
+                            print(f"hyprdesk-ipc: {command}: {msg.get('error')}", file=sys.stderr)
+                            return 1
+                        return 0
+                buf = buf.split(b"\n")[-1]
+    except (OSError, ValueError) as e:
+        print(f"hyprdesk-ipc: {path}: {e}", file=sys.stderr)
+        return 1
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

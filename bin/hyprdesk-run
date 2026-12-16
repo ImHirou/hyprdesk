@@ -1,0 +1,62 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# hyprdesk-run [--hash H] [--token T] [--once] [--cwd DIR] <instance> -- <program> [args…]
+#
+# Starts a hyprdesk element program:
+#   - marks the environment with HYPRDESK_INSTANCE / HYPRDESK_HASH (hyprdesk checks this
+#     mark in /proc/<pid>/environ before it ever signals a PID);
+#   - writes $XDG_RUNTIME_DIR/hyprdesk/<instance>.pid;
+#   - execs the program, so the PID stays the same.
+# --once: run the program, then keep its output on screen (sleep forever).
+# --token: start only if $XDG_RUNTIME_DIR/hyprdesk/<instance>.token still holds T. A start
+#          that comes up late, after hyprdesk already gave up on it and tried again, exits.
+
+hash= once= cwd= token=
+while [ $# -gt 0 ]; do
+    case $1 in
+        --hash) hash=$2; shift 2 ;;
+        --token) token=$2; shift 2 ;;
+        --once) once=1; shift ;;
+        --cwd) cwd=$2; shift 2 ;;
+        --) shift; break ;;
+        -*) echo "hyprdesk-run: unknown option $1" >&2; exit 2 ;;
+        *) break ;;
+    esac
+done
+[ $# -ge 1 ] || { echo "usage: hyprdesk-run [--hash H] [--once] [--cwd DIR] <instance> -- <program> [args…]" >&2; exit 2; }
+inst=$1
+shift
+[ "${1-}" = "--" ] && shift
+[ $# -ge 1 ] || { echo "hyprdesk-run: no program for $inst" >&2; exit 2; }
+case $inst in
+    *[!A-Za-z0-9_@:.-]*|'') echo "hyprdesk-run: bad instance id '$inst'" >&2; exit 2 ;;
+esac
+
+# The mark must be in this process's initial environment (environ shows the environment
+# of the last exec), so re-exec once through env before writing the pid file.
+if [ "${HYPRDESK_INSTANCE-}" != "$inst" ] || [ "${HYPRDESK_HASH-}" != "$hash" ]; then
+    set -- "$inst" -- "$@"
+    [ -n "$cwd" ] && set -- --cwd "$cwd" "$@"
+    [ -n "$once" ] && set -- --once "$@"
+    [ -n "$token" ] && set -- --token "$token" "$@"
+    exec env HYPRDESK_INSTANCE="$inst" HYPRDESK_HASH="$hash" "$0" --hash "$hash" "$@"
+fi
+
+dir=${XDG_RUNTIME_DIR:-/tmp}/hyprdesk
+mkdir -p "$dir"
+if [ -n "$token" ] && [ "$(cat "$dir/$inst.token" 2>/dev/null)" != "$token" ]; then
+    echo "hyprdesk-run: $inst: stale start (token $token), exiting" >&2
+    exit 0
+fi
+echo $$ > "$dir/$inst.pid.tmp" && mv -f "$dir/$inst.pid.tmp" "$dir/$inst.pid"
+
+if [ -n "$cwd" ]; then
+    cd "$cwd" || exit 1
+fi
+
+if [ -n "$once" ]; then
+    "$@"
+    printf '\033[?25l'
+    exec sleep infinity
+fi
+exec "$@"

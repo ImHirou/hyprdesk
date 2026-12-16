@@ -1,0 +1,252 @@
+-- SPDX-License-Identifier: GPL-3.0-or-later
+-- Validation and normalization of desk.setup(opts). Bad parts are reported and skipped;
+-- the valid rest still runs.
+
+local drivers = require("hyprdesk.drivers")
+
+local M = {}
+
+---@class hyprdesk.Config
+---@field monitor string|nil
+---@field elements table<string, table>  id → normalized spec (spec.kind, spec.id, spec.seq)
+---@field order string[]                 ids in declaration order
+---@field rules table[]
+---@field kitty {config: string}
+---@field palette string|table
+---@field debug boolean
+---@field bin string|nil
+---@field errors string[]
+---@field warnings string[]
+
+local KIND_KEY = "__hyprdesk_kind"
+local SEQ_KEY = "__hyprdesk_seq"
+M.KIND_KEY = KIND_KEY
+
+local seq = 0
+
+---Stamp a user table as an element of `kind`. Remembers declaration order.
+---@param kind string
+---@param spec table
+---@return table
+function M.element(kind, spec)
+    if type(spec) ~= "table" then
+        error(("desk.%s expects a table"):format(kind), 3)
+    end
+    seq = seq + 1
+    local e = {}
+    for k, v in pairs(spec) do
+        e[k] = v
+    end
+    e[KIND_KEY] = kind
+    e[SEQ_KEY] = seq
+    return e
+end
+
+local TOP_KEYS = {
+    elements = true, wallpaper = true, scenes = true, default_scene = true, scene_rules = true,
+    rules = true, palette = true, monitor = true, defaults = true, kitty = true, debug = true, bin = true,
+}
+
+local COMMON = {
+    layer = { "bottom", "background" },
+    animation = { "fade", "slide", "popin", "none" },
+    inactive = { "hide", "stop" },
+    restart = { "on-failure", "always", "never" },
+}
+
+local LATER = { glass = "v0.2", card = "v0.3", interactive = "v0.2" }
+
+local function copy(t)
+    local c = {}
+    for k, v in pairs(t) do
+        c[k] = v
+    end
+    return c
+end
+
+---@param spec table
+---@param defaults table
+---@param kind string
+---@return table
+local function with_defaults(spec, defaults, kind)
+    local out = {}
+    for k, v in pairs(defaults) do
+        if type(k) == "string" and not drivers.get(k) then
+            out[k] = v
+        end
+    end
+    if type(defaults[kind]) == "table" then
+        for k, v in pairs(defaults[kind]) do
+            out[k] = v
+        end
+    end
+    for k, v in pairs(spec) do
+        out[k] = v
+    end
+    return out
+end
+
+---@param spec table
+---@param id string
+---@param cfg hyprdesk.Config
+local function normalize_common(spec, id, cfg)
+    spec.id = id
+    for field, allowed in pairs(COMMON) do
+        spec[field] = drivers.enum(spec, field, allowed, allowed[1])
+    end
+    if spec.kind == "wallpaper" then
+        spec.layer = "background"
+    elseif spec.box == nil then
+        error("box is required", 0)
+    end
+    local tags = {}
+    if spec.tags ~= nil then
+        if type(spec.tags) ~= "table" then
+            error("tags must be an array of strings", 0)
+        end
+        for _, t in ipairs(spec.tags) do
+            if type(t) ~= "string" or not t:match("^[%w_%-]+$") then
+                error("tags: bad tag " .. tostring(t), 0)
+            end
+            tags[t] = true
+        end
+    end
+    spec.tags = tags
+    if spec.rules == nil then
+        spec.rules = true
+    end
+    if spec.enabled == nil then
+        spec.enabled = true
+    end
+    spec.prestart = spec.prestart and true or false
+    if spec.z ~= nil and math.type(spec.z) ~= "integer" then
+        error("z must be an integer", 0)
+    end
+    for field, version in pairs(LATER) do
+        if spec[field] then
+            cfg.warnings[#cfg.warnings + 1] = ("element %s: %s arrives in %s and is ignored for now"):format(id, field, version)
+        end
+    end
+end
+
+---@param opts any
+---@return hyprdesk.Config
+function M.normalize(opts)
+    ---@type hyprdesk.Config
+    local cfg = {
+        elements = {}, order = {}, rules = {}, kitty = { config = "user" }, palette = "kitty",
+        debug = false, errors = {}, warnings = {},
+    }
+    if type(opts) ~= "table" then
+        cfg.errors[1] = "setup() expects a table"
+        return cfg
+    end
+    for k in pairs(opts) do
+        if not TOP_KEYS[k] then
+            cfg.warnings[#cfg.warnings + 1] = ("unknown option %s"):format(tostring(k))
+        end
+    end
+    for _, k in ipairs({ "scenes", "default_scene", "scene_rules" }) do
+        if opts[k] ~= nil then
+            cfg.warnings[#cfg.warnings + 1] = k .. ": scenes arrive in v0.2; all elements form one scene for now"
+        end
+    end
+    if opts.monitor ~= nil and type(opts.monitor) ~= "string" then
+        cfg.errors[#cfg.errors + 1] = "monitor must be a name or \"desc:…\""
+    else
+        cfg.monitor = opts.monitor
+    end
+    cfg.debug = opts.debug and true or false
+    if opts.bin ~= nil then
+        cfg.bin = tostring(opts.bin)
+    end
+    if opts.kitty ~= nil then
+        if type(opts.kitty) ~= "table" or (opts.kitty.config ~= nil and type(opts.kitty.config) ~= "string") then
+            cfg.errors[#cfg.errors + 1] = "kitty must be { config = \"user\" | \"none\" | path }"
+        else
+            cfg.kitty.config = opts.kitty.config or "user"
+        end
+    end
+    if opts.palette ~= nil then
+        if opts.palette ~= "kitty" then
+            cfg.warnings[#cfg.warnings + 1] = "palette: only \"kitty\" in v0.1 (tables and wallust arrive in v0.3)"
+        end
+    end
+    local defaults = opts.defaults or {}
+    if type(defaults) ~= "table" then
+        cfg.errors[#cfg.errors + 1] = "defaults must be a table"
+        defaults = {}
+    end
+
+    local found = {}
+    local elements = opts.elements or {}
+    if type(elements) ~= "table" then
+        cfg.errors[#cfg.errors + 1] = "elements must be a table { id = desk.term{…}, … }"
+        elements = {}
+    end
+    for id, e in pairs(elements) do
+        if type(id) ~= "string" or not id:match("^[a-z0-9_%-]+$") then
+            cfg.errors[#cfg.errors + 1] = ("element id %s: use lowercase letters, digits, _ and -"):format(tostring(id))
+        elseif id == "all" or id == "wallpaper" then
+            cfg.errors[#cfg.errors + 1] = ("element id %q is reserved"):format(id)
+        elseif type(e) ~= "table" or not e[KIND_KEY] then
+            cfg.errors[#cfg.errors + 1] = ("element %s: build it with desk.term/ascii/image/video{…}"):format(id)
+        elseif e[KIND_KEY] == "wallpaper" then
+            cfg.errors[#cfg.errors + 1] = ("element %s: the wallpaper goes into setup{ wallpaper = … }"):format(id)
+        else
+            found[#found + 1] = { id = id, e = e }
+        end
+    end
+    if opts.wallpaper ~= nil then
+        local w = opts.wallpaper
+        if type(w) ~= "table" or w[KIND_KEY] ~= "wallpaper" then
+            cfg.errors[#cfg.errors + 1] = "wallpaper: build it with desk.wallpaper{ src = … }"
+        else
+            found[#found + 1] = { id = "wallpaper", e = w }
+        end
+    end
+    table.sort(found, function(a, b)
+        return (a.e[SEQ_KEY] or 0) < (b.e[SEQ_KEY] or 0)
+    end)
+
+    for _, f in ipairs(found) do
+        local kind = f.e[KIND_KEY]
+        local driver = drivers.get(kind)
+        local raw = copy(f.e)
+        raw[KIND_KEY], raw[SEQ_KEY] = nil, nil
+        local spec = with_defaults(raw, defaults, kind)
+        spec.kind = kind
+        spec.seq = f.e[SEQ_KEY] or 0
+        local ok, err = pcall(function()
+            if not driver then
+                error("unknown kind " .. tostring(kind), 0)
+            end
+            normalize_common(spec, f.id, cfg)
+            spec = driver.validate(spec, cfg) or spec
+        end)
+        if ok then
+            cfg.elements[f.id] = spec
+            cfg.order[#cfg.order + 1] = f.id
+        else
+            cfg.errors[#cfg.errors + 1] = ("element %s: %s"):format(f.id, tostring(err))
+        end
+    end
+    -- explicit z first, then declaration order
+    table.sort(cfg.order, function(a, b)
+        local ea, eb = cfg.elements[a], cfg.elements[b]
+        local za, zb = ea.z or 0, eb.z or 0
+        if za ~= zb then
+            return za < zb
+        end
+        return ea.seq < eb.seq
+    end)
+
+    if opts.rules ~= nil and type(opts.rules) ~= "table" then
+        cfg.errors[#cfg.errors + 1] = "rules must be an array"
+    else
+        cfg.rules = opts.rules or {}
+    end
+    return cfg
+end
+
+return M

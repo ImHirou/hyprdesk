@@ -15,8 +15,9 @@ usage: hyprdesk <command> [args]
   status             elements, states, rules, flags
   log [-f]           last lines of the log (-f: follow)
   prepare <file|url> [--box WxH | --element <id>] [--fps 30] [--codec h264|hevc]
-                     [--fit cover|contain] [--sw] [--force] [-o out.mp4]
-                     transcode a video for an element (VA-API by default); prints the path
+                     [--fit cover|contain] [--sw] [--keep-edges] [--force] [-o out.mp4]
+                     transcode a video for an element (VA-API by default); prints the path.
+                     Thin black edges of the source are trimmed (--keep-edges: don't)
   kill-all           emergency: stop every hyprdesk process
 EOF
 }
@@ -74,7 +75,7 @@ even() {
 }
 
 prepare() {
-    src= box= element= fps=30 codec=h264 fit=cover out= sw= force=
+    src= box= element= fps=30 codec=h264 fit=cover out= sw= force= keep_edges=
     while [ $# -gt 0 ]; do
         case $1 in
             --box) box=$2; shift 2 ;;
@@ -84,6 +85,7 @@ prepare() {
             --fit) fit=$2; shift 2 ;;
             --sw) sw=1; shift ;;
             --force) force=1; shift ;;
+            --keep-edges) keep_edges=1; shift ;;
             -o) out=$2; shift 2 ;;
             -h|--help) usage; exit 0 ;;
             -*) die "prepare: unknown option $1" ;;
@@ -125,19 +127,45 @@ prepare() {
     W=$(even "${box%x*}")
     H=$(even "${box#*x}")
 
-    # scaled size before the crop (cover) or the final size (contain)
-    set -- $(awk -v iw="$iw" -v ih="$ih" -v W="$W" -v H="$H" -v fit="$fit" 'BEGIN {
-        sx = W / iw; sy = H / ih
+    # Useful region of the source: thin black edges (letterbox lines, encoder padding)
+    # would show up as stripes along the element. cropdetect on keyframes only is fast;
+    # edges thicker than 3% may be a dark scene, so those are left alone.
+    cx=0 cy=0 cw=$iw ch=$ih
+    if [ -z "$keep_edges" ]; then
+        det=$(ffmpeg -hide_banner -skip_frame nokey -i "$src" -an \
+            -vf cropdetect=limit=24:round=2:reset=0 -f null - 2>&1 | grep -o 'crop=[0-9:]*' | tail -1)
+        det=${det#crop=}
+        if [ -n "$det" ]; then
+            set -- $(echo "$det" | tr ':' ' ')
+            if awk -v iw="$iw" -v ih="$ih" -v w="$1" -v h="$2" -v x="$3" -v y="$4" 'BEGIN {
+                    ok = w > 0 && h > 0 && x <= iw * 0.03 && iw - x - w <= iw * 0.03 && y <= ih * 0.03 && ih - y - h <= ih * 0.03
+                    exit !(ok && (w < iw || h < ih)) }'; then
+                cw=$1 ch=$2 cx=$3 cy=$4
+                echo "hyprdesk: trimming black edges: ${iw}x${ih} → ${cw}x${ch}+${cx}+${cy}" >&2
+            fi
+        fi
+    fi
+
+    # Scale the whole frame so the useful region covers (cover) or fits (contain) the box,
+    # then cut the box out of the middle of that region.
+    # After a trim, keep 1 output px of margin: scaled edges blend the black rows in.
+    set -- $(awk -v iw="$iw" -v ih="$ih" -v cx="$cx" -v cy="$cy" -v cw="$cw" -v ch="$ch" \
+        -v W="$W" -v H="$H" -v fit="$fit" 'BEGIN {
+        pad = (cw < iw || ch < ih) ? 2 : 0
+        sx = (W + pad) / cw; sy = (H + pad) / ch
         s = (fit == "cover") ? (sx > sy ? sx : sy) : (sx < sy ? sx : sy)
-        w = int(iw * s / 2 + 0.5) * 2; h = int(ih * s / 2 + 0.5) * 2
-        if (fit == "cover") { if (w < W) w = W; if (h < H) h = H }
-        print w, h }')
-    sw2=$1
-    sh2=$2
-    if [ "$fit" = contain ]; then W=$sw2; H=$sh2; fi
+        fw = int(iw * s / 2 + 0.5) * 2; fh = int(ih * s / 2 + 0.5) * 2
+        rw = cw * s; rh = ch * s
+        if (fit == "cover") { ow = W; oh = H } else { ow = int(rw / 2) * 2; oh = int(rh / 2) * 2 }
+        ox = int(cx * s + (rw - ow) / 2 + 0.5); oy = int(cy * s + (rh - oh) / 2 + 0.5)
+        if (ox < 0) ox = 0; if (oy < 0) oy = 0
+        if (ox + ow > fw) ox = fw - ow; if (oy + oh > fh) oy = fh - oh
+        print fw, fh, ow, oh, ox, oy }')
+    sw2=$1 sh2=$2 W=$3 H=$4 ox=$5 oy=$6
 
     if [ -z "$out" ]; then
-        key=$(printf '%s|%s|%s|%s|%s|%s|%s' "$(realpath "$src")" "$(stat -c %s-%Y "$src")" "$W" "$H" "$fps" "$codec" "$fit" |
+        key=$(printf '%s|%s|%s|%s|%s|%s|%s|%s' "$(realpath "$src")" "$(stat -c %s-%Y "$src")" "$W" "$H" "$fps" "$codec" "$fit" \
+            "$cw:$ch:$cx:$cy" |
             sha1sum | cut -c1-16)
         out="$cache/$key.mp4"
     fi
@@ -148,9 +176,9 @@ prepare() {
     tmp="$out.part.mp4"
 
     echo "hyprdesk: $src (${iw}x${ih}) → ${W}x${H} @ ${fps} fps, $codec, $fit" >&2
+    crop=
+    [ "${sw2}x${sh2}" = "${W}x${H}" ] || crop=",crop=$W:$H:$ox:$oy"
     if [ -z "$sw" ]; then
-        crop=
-        [ "$fit" = cover ] && crop=",crop=$W:$H"
         ffmpeg -hide_banner -loglevel error -stats -y \
             -init_hw_device vaapi=va:/dev/dri/renderD128 -filter_hw_device va \
             -hwaccel vaapi -hwaccel_output_format vaapi -hwaccel_device va -i "$src" \
@@ -158,8 +186,6 @@ prepare() {
             -c:v "${codec}_vaapi" -rc_mode CQP -qp 23 -an -movflags +faststart "$tmp" ||
             { rm -f "$tmp"; die "VA-API transcode failed (try --sw)"; }
     else
-        crop=
-        [ "$fit" = cover ] && crop=",crop=$W:$H"
         enc=libx264
         [ "$codec" = hevc ] && enc=libx265
         ffmpeg -hide_banner -loglevel error -stats -y -i "$src" \

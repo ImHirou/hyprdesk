@@ -17,6 +17,7 @@
 ---@field hide? fun(inst: hyprdesk.Instance): string|nil             nil → hide by stopping
 ---@field show? fun(inst: hyprdesk.Instance): string|nil
 ---@field move? fun(inst: hyprdesk.Instance): string|nil             new geometry without a restart
+---@field ready? fun(inst: hyprdesk.Instance): string|nil            once the PID of a new process is known
 ---@field stop fun(inst: hyprdesk.Instance): string
 
 ---@alias hyprdesk.InstanceState "deferred"|"starting"|"running"|"paused"|"hidden"|"stopping"|"stopped"|"crashed"|"failed"

@@ -8,12 +8,14 @@
 #   video   → mpv --vo=tct (adapts to the size itself).
 #
 #   --colors full|256|palette|none   palette = the terminal's 16 colors (kitty theme)
-#   --symbols ascii|block|braille    --fit contain|fill    --fps N (video, default 15)
+#   --symbols ascii|block|braille    ascii (default) and braille draw colored characters on
+#                                    a transparent background; block fills cells (pixel look)
+#   --fit contain|fill               --fps N (video, default 15)
 #   --tool chafa|jp2a                --command '<sh using ${COLUMNS} ${LINES}>'
 #   --icat --px WxH                  show the picture with kitten icat (image elements);
 #                                    --fit cover|contain|fill scales it to WxH pixels first
 
-colors=full symbols= fps= fit=contain tool=chafa command= icat= px=
+colors=full symbols=ascii fps= fit=contain tool=chafa command= icat= px=
 while [ $# -gt 0 ]; do
     case $1 in
         --colors) colors=$2; shift 2 ;;
@@ -73,7 +75,9 @@ chafa_opts() {
         palette) o="$o -c 16" ;;
         none) o="$o -c none" ;;
     esac
-    [ -n "$symbols" ] && o="$o --symbols $symbols"
+    o="$o --symbols $symbols"
+    # text art: color only the characters, leave the cell background transparent
+    [ "$symbols" = block ] || o="$o --fg-only"
     [ "$fit" = fill ] && o="$o --stretch"
     echo "$o"
 }
@@ -126,7 +130,7 @@ render() {
     case $tool in
         chafa)
             # shellcheck disable=SC2046
-            art=$(chafa $(chafa_opts) --animate=off --align=mid,mid --view-size="${COLUMNS}x${LINES}" \
+            art=$(chafa $(chafa_opts) --work=9 --animate=off --align=mid,mid --view-size="${COLUMNS}x${LINES}" \
                 --size="${COLUMNS}x${LINES}" "$@" -- "$src") ;;
         jp2a)
             art=$(jp2a --size="${COLUMNS}x${LINES}" --colors "$@" "$src") ;;

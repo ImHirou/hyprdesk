@@ -148,10 +148,11 @@ function M.spawn(inst)
     return M.mpvpaper(inst, inst.spec.layer or "bottom", false)
 end
 
--- pause and resume send the same command: the helper reads the wanted state from the file
--- the engine keeps current, so a late batch cannot undo a newer decision
+-- Pause and resume send the same command: the helper reads the wanted state from the file
+-- the engine keeps current, so a late call cannot undo a newer decision. It runs in the
+-- background: python starts in ~50 ms and would hold up the signals later in the batch.
 local function sync(inst)
-    return proc.argv({ drivers.bin(inst, "hyprdesk-ipc"), state.sockfile(inst.id), "sync-pause", state.path(inst.id .. ".pause") })
+    return proc.argv({ drivers.bin(inst, "hyprdesk-ipc"), state.sockfile(inst.id), "sync-pause", state.path(inst.id .. ".pause") }) .. " &"
 end
 
 M.pause = sync

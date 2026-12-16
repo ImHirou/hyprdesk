@@ -10,12 +10,17 @@ local M = {}
 
 -- Overrides every hyprdesk panel needs: transparent, exact size, no cursor animation
 -- (a blinking cursor would wake kitty twice a second), remote control over a socket only.
+-- Panels are decoration, not terminals: no mouse selection or copying, an arrow pointer,
+-- no scrollback. (kitty cannot let clicks pass through; on an empty desktop that is fine.)
 M.BASE = {
     allow_remote_control = "socket-only",
     background_opacity = "0",
+    clear_all_mouse_actions = "yes",
     confirm_os_window_close = "0",
     cursor_blink_interval = "0",
     cursor_trail = "0",
+    default_pointer_shape = "arrow",
+    scrollback_lines = "0",
     window_padding_width = "0",
 }
 
@@ -111,6 +116,20 @@ end
 ---@return string
 function M.visibility(inst, p, action)
     return rc(p, { "resize-os-window", "--match", "pid:" .. inst.pid, "--action=" .. action })
+end
+
+---Make the panel's color0 background transparent: programs like cmatrix paint every cell
+---with color 0 ("black"), which background_opacity alone leaves opaque. Runs in the
+---background; the theme's color0 is read from kitty itself.
+---@param inst hyprdesk.Instance
+---@param p hyprdesk.KittyProfile
+---@return string
+function M.transparent_black(inst, p)
+    local to = proc.quote("unix:" .. M.socket(p))
+    local match = "pid:" .. inst.pid
+    return "( c0=$(kitten @ --to " .. to .. " get-colors --match " .. match .. " | awk '$1 == \"color0\" {print $2}')"
+        .. " && [ -n \"$c0\" ] && kitten @ --to " .. to .. " set-colors --match " .. match
+        .. " \"transparent_background_colors=$c0@0\" ) &"
 end
 
 ---Move/resize a panel in place (the program keeps running).

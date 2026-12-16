@@ -45,8 +45,9 @@ T.test("term: kitten panel line with exact geometry", function()
         .. " --instance-group=hyprdesk-" .. p.id
         .. " --listen-on=unix:" .. rt("kitty-" .. p.id .. ".sock") .. " --detach"
         .. " --detached-log=" .. rt("kitty-" .. p.id .. ".log")
-        .. " -o allow_remote_control=socket-only -o background_opacity=0 -o confirm_os_window_close=0"
-        .. " -o cursor_blink_interval=0 -o cursor_trail=0 -o window_padding_width=0"
+        .. " -o allow_remote_control=socket-only -o background_opacity=0 -o clear_all_mouse_actions=yes"
+        .. " -o confirm_os_window_close=0 -o cursor_blink_interval=0 -o cursor_trail=0"
+        .. " -o default_pointer_shape=arrow -o scrollback_lines=0 -o window_padding_width=0"
         .. " /opt/hd/bin/hyprdesk-run --hash " .. inst.hash .. " matrix@eDP-1 --"
         .. " cmatrix -b -u 6 -C magenta"
     T.eq(d.spawn(inst), want)
@@ -71,6 +72,11 @@ T.test("term: pause, resume, hide, show, move, stop", function()
     T.eq(d.move(inst), "kitten @ --to unix:" .. sock .. " resize-os-window --match pid:4242 --action=os-panel --incremental"
         .. " margin-top=108 margin-left=1152 margin-right=192 margin-bottom=108")
     T.eq(d.stop(inst), "kill -TERM -- -4242; kill -CONT -- -4242")
+    T.eq(d.ready(inst), "( c0=$(kitten @ --to unix:" .. sock .. " get-colors --match pid:4242 | awk '$1 == \"color0\" {print $2}')"
+        .. " && [ -n \"$c0\" ] && kitten @ --to unix:" .. sock .. " set-colors --match pid:4242"
+        .. " \"transparent_background_colors=$c0@0\" ) &")
+    inst.spec.transparent_black = false
+    T.eq(d.ready(inst), nil)
 end)
 
 T.test("term: presets", function()
@@ -119,6 +125,11 @@ T.test("term: validation messages", function()
     T.contains(cfg.errors[5], "element e: layer must be one of bottom, background")
 end)
 
+T.test("ascii: characters by default", function()
+    local inst, d = make("a", desk.ascii({ src = "/p.png", box = { x = 0, y = 0, w = 10, h = 10 } }))
+    T.contains(d.spawn(inst), "/opt/hd/bin/hyprdesk-ascii --colors full --fit contain --symbols ascii --tool chafa -- /p.png")
+end)
+
 T.test("ascii: hyprdesk-ascii with options", function()
     local inst, d = make("logo", desk.ascii({
         src = "/pics/arch.png", box = { x = "77%", y = "50%", w = "13%", h = "40%" }, symbols = "braille", colors = "palette",
@@ -160,7 +171,7 @@ T.test("video: mpvpaper with margins in ratios and IPC pause", function()
         .. " video-margin-ratio-top=0.100000 video-margin-ratio-bottom=0.100000"
     T.eq(d.spawn(inst), "setsid -f /opt/hd/bin/hyprdesk-run --hash " .. inst.hash .. " clip@eDP-1 --"
         .. " mpvpaper --layer bottom --mpv-options '" .. opts .. "' eDP-1 /v/clip.mp4")
-    local sync = "/opt/hd/bin/hyprdesk-ipc " .. sock .. " sync-pause " .. state.path("clip@eDP-1.pause")
+    local sync = "/opt/hd/bin/hyprdesk-ipc " .. sock .. " sync-pause " .. state.path("clip@eDP-1.pause") .. " &"
     T.eq(d.pause(inst), sync)
     T.eq(d.resume(inst), sync, "the same command: the wanted state is in the file")
     T.ok(d.pause_file)

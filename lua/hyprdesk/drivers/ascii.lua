@@ -34,7 +34,7 @@ function M.validate(spec, cfg)
     else
         spec.tool = drivers.enum(spec, "tool", { "chafa", "jp2a" }, "chafa")
     end
-    spec.symbols = drivers.enum(spec, "symbols", SYMBOLS, nil)
+    spec.symbols = drivers.enum(spec, "symbols", SYMBOLS, "ascii")
     spec.colors = drivers.enum(spec, "colors", COLORS, "full")
     if spec.fps ~= nil and (type(spec.fps) ~= "number" or spec.fps <= 0) then
         error("fps must be a positive number", 0)
@@ -99,6 +99,7 @@ M.resume = term.resume
 M.hide = term.hide
 M.show = term.show
 M.move = term.move
+M.ready = term.ready
 M.stop = term.stop
 
 return M

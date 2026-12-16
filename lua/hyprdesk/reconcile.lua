@@ -764,6 +764,10 @@ function Engine:learn_pid(inst, attempt)
         inst.pid, inst.starttime = info.pid, info.starttime
         self.dirty = true
         log.debug("%s: pid %d", inst.id, info.pid)
+        local cmd = inst.driver.ready and inst.driver.ready(inst)
+        if cmd then
+            self:flush({ cmd })
+        end
         self:poke(0)
         return
     end

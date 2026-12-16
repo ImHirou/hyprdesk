@@ -85,6 +85,9 @@ hl.bind("SUPER + ALT + P", function() desk.toggle("all") end)
     `covered`, `on_battery`, `flag:<имя>`, `{ workspace = … }`, `{ time = "22:00-07:00" }`,
     функции, `any`/`all`/`not`.
   - Цели: `"all"`, id, `"@тег"`, `"wallpaper"`, список.
+- **Терминальные панели** — украшение: мышью их не выделить, фон цвета `color0` прозрачный
+  (`transparent_black = false` — оставить как есть). `ascii` по умолчанию рисует цветными
+  символами (`symbols = "ascii"`), `"braille"` — точками, `"block"` — блоками.
 - **Управление:** `desk.pause/resume/toggle/force/stop/start/restart(цель)`,
   `desk.flag(имя, bool)`, `desk.status_text()`.
 
@@ -95,7 +98,8 @@ hyprdesk pause|resume|toggle|force|stop|start|restart [цель]
 hyprdesk flag idle on|off
 hyprdesk status
 hyprdesk log [-f]
-hyprdesk prepare video.mp4 --box 768x864 --fps 30   # перекодировать под элемент (VA-API)
+hyprdesk prepare video.mp4 --box 768x864 --fps 30   # перекодировать под элемент (VA-API),
+                                                     # тонкие чёрные края исходника срезаются
 hyprdesk kill-all                                    # аварийно убрать все процессы hyprdesk
 ```
 

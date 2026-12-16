@@ -44,6 +44,11 @@ end
 ---@param cfg hyprdesk.Config
 function M.validate_common(spec, cfg)
     spec.profile = kitty.profile(M.overrides(spec), cfg.kitty.config)
+    if spec.transparent_black == nil then
+        spec.transparent_black = true
+    elseif type(spec.transparent_black) ~= "boolean" then
+        error("transparent_black must be true or false", 0)
+    end
     if spec.cwd ~= nil then
         spec.cwd = proc.expand(drivers.need_string(spec.cwd, "cwd"))
     end
@@ -133,6 +138,13 @@ end
 
 function M.move(inst)
     return kitty.move(inst, inst.spec.profile)
+end
+
+function M.ready(inst)
+    if inst.spec.transparent_black then
+        return kitty.transparent_black(inst, inst.spec.profile)
+    end
+    return nil
 end
 
 function M.stop(inst)

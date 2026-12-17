@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: GPL-3.0-or-later
--- Commands for hyprdesk-media (SPEC §6.6): libmpv on a layer-shell surface of the exact box.
+-- Commands for hyprdesk-media: libmpv on a layer-shell surface of the exact box.
 -- Shared by video, wallpaper and image. Signals go to the host process only (not its
 -- group: mpv may run yt-dlp as a child, and SIGUSR1 would kill it).
 
@@ -10,7 +10,7 @@ local card = require("hyprdesk.card")
 
 local M = {}
 
--- Links (yt-dlp): never AV1, the UHD 630 has no hardware decoder for it (SPEC §6.4, §18.5).
+-- Links (yt-dlp): never AV1, the UHD 630 has no hardware decoder for it.
 -- The format sort picks the quality: the smallest standard height that covers the box,
 -- at most 1080p, ≤30 fps, H.264 first.
 M.YTDL_VIDEO = "bv[vcodec!^=av01]"
@@ -82,7 +82,7 @@ function M.argv(inst, o)
         end
     end
     if inst.card then
-        -- rounded card around the picture (SPEC §9.2); its fill is the glass underlay
+        -- rounded card around the picture; its fill is the glass underlay
         add("--card", table.unpack(card.args(inst.card, inst.card_margin or { 0, 0, 0, 0 }, true)))
     elseif spec.glass then
         -- underlay where the picture leaves the box transparent; blur comes from the layer rule
@@ -111,7 +111,7 @@ function M.argv(inst, o)
         end
     end
     if spec.interactive then
-        -- a click toggles the element's manual pause in hyprdesk (SPEC §8.6), which signals back
+        -- a click toggles the element's manual pause in hyprdesk, which signals back
         add("--interactive", "--on-click", proc.argv({ drivers.bin(inst, "hyprdesk"), "toggle", inst.element }))
     end
     if spec.mpv then

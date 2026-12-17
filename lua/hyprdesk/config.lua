@@ -60,7 +60,7 @@ local COMMON = {
     restart = { "on-failure", "always", "never" },
 }
 
----`glass = true | { tint = "#RRGGBB", alpha = 0.25 }` → { tint?, alpha } or false (SPEC §9.1).
+---`glass = true | { tint = "#RRGGBB", alpha = 0.25 }` → { tint?, alpha } or false.
 ---@param g any
 ---@return {tint: string|nil, alpha: number}|false
 function M.glass(g)

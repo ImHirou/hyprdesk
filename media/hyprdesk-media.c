@@ -19,7 +19,7 @@
 // (frame callback); on pause mpv decodes nothing and nothing is drawn. The main loop sleeps
 // in poll() without a timeout.
 //
-// --card (SPEC §9.2): mpv draws into a texture of the content rect (the box inside the
+// --card: mpv draws into a texture of the content rect (the box inside the
 // border and the padding); a shader (card.h) puts it on a rounded card with a fill (--fill),
 // a border and a shadow. Without --card mpv draws straight into the surface, as before.
 //

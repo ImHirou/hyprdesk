@@ -4,23 +4,12 @@ A Lua plugin for Hyprland 0.57+. It builds a "live" desktop out of elements: a v
 area of the screen, terminal programs (cbonsai, cmatrix…), ASCII art, pictures. Elements are
 paused by rules.
 
-- **SPEC.md** is the source of truth for the architecture and the API. If a decision from
-  §4.2 changes, update SPEC first.
-- **The scope was agreed with the user in an interview** (SPEC §2). Do not touch the
-  "not doing" list (§2.2) unless they ask. They may override the defaults of §18.
-- **AUDIT.md** holds the verified facts about the system and the API as of 2026-12-16. If a
-  fact is re-checked and has changed, fix AUDIT.
-- SPEC.md and AUDIT.md are **local only**: removed from the public git history on
-  2026-12-17 and hidden through `.git/info/exclude`. Never commit them and never link them
-  from README, `install.sh` or examples. "SPEC §x" in code comments is fine.
-
 ## Language
 
-- Talk to the user in Russian. SPEC and AUDIT are in Russian.
 - README is in English: the repository is public (the user's decision, 2026-12-17).
 - Code, identifiers and code comments are in English, as in the user's `hyprland.lua`.
 
-## Environment (verified, details in AUDIT §2)
+## Environment (verified)
 
 - Hyprland 0.57.2, Lua-only config. It embeds **Lua 5.5** (`liblua.so.5.5`). The system
   `lua` is 5.5.1 too, so the tests run on the same version.
@@ -62,7 +51,8 @@ paused by rules.
   - one kitty per profile (~130 MB);
   - videos sized for their element, 24–30 fps.
 - Idle, the GPU is already ~37% busy (the Quickshell snow). If a change affects drawing,
-  measure the load before and after (the `hyprdesk-live` skill, budget in SPEC §13).
+  measure the load before and after (the `hyprdesk-live` skill). Budget of a scene: running
+  with no windows ≤ 10% of one core, ≤ +15 pp GPU, ≤ 350 MB RSS; all paused < 0.5% CPU.
 
 ## The live session is the user's desktop
 
@@ -99,9 +89,10 @@ paused by rules.
   `-- SPDX-License-Identifier: GPL-3.0-or-later` (`//` in C).
 - 4-space indent. Modules as `local M = {} … return M`, no globals.
 - LuaLS annotations (`---@class`, `---@param`) for the public API and the driver contract
-  (SPEC §6.7).
+  (`lua/hyprdesk/drivers/init.lua`).
 - Drivers are pure functions "spec → command string", tested against reference strings.
 - Shell quoting only through `proc.quote`.
-- Repository layout: SPEC §4.4.
+- Layout: `lua/hyprdesk/` the plugin, `bin/` the CLI and helpers, `media/` the C hosts,
+  `share/hyprdesk/` the mpv script, `tests/`, `examples/` (with `showcase/`), `docs/showcase/`.
 - Git: commit as `90635522+ImHirou@users.noreply.github.com`; the remote is
   https://github.com/ImHirou/hyprdesk (public).

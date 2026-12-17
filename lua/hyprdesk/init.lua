@@ -98,7 +98,7 @@ function M.element(kind, spec)
     return config.element(kind, spec)
 end
 
----Add an element kind from a Lua module (contract: SPEC §6.7). Returns its constructor.
+---Add an element kind from a Lua module (contract: hyprdesk.Driver in drivers/init.lua). Returns its constructor.
 ---@param name string
 ---@param driver hyprdesk.Driver
 ---@return fun(spec: table): table
@@ -210,7 +210,7 @@ local function setup_impl(opts)
     attach(e)
     log.info("setup: hyprdesk %s on Hyprland %s, %d element(s), %d rule(s)", M.VERSION, version, #cfg.order, #e.policy.rules)
     -- `Hyprland --verify-config` and the very first config load run without monitors or
-    -- before the Wayland socket exists: start on hyprland.start then (SPEC §4.3)
+    -- before the Wayland socket exists: start on hyprland.start then
     if #hlx.monitors() > 0 and os.getenv("WAYLAND_DISPLAY") then
         e:start()
     end
@@ -391,7 +391,7 @@ local VERBS = {
     stop = "stopped", start = "started", restart = "restarting",
 }
 
----Palette (SPEC §9.4). nil: which one and whether its colors are known; "reload": read the
+---Palette. nil: which one and whether its colors are known; "reload": read the
 ---colors again and apply them; "loaded": bin/hyprdesk-palette wrote new colors.
 ---@param cmd? string
 ---@return string|nil, string|nil

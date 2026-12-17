@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: GPL-3.0-or-later
--- Scenes (SPEC §7): structure, choice, switching, inactive elements, wallpapers of scenes.
+-- Scenes: structure, choice, switching, inactive elements, wallpapers of scenes.
 local T = require("t")
 local F = require("fake_hl")
 local config = require("hyprdesk.config")

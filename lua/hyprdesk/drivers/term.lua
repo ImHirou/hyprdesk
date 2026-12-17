@@ -149,7 +149,7 @@ function M.move(inst)
     return kitty.move(inst, inst.spec.profile)
 end
 
----interactive: the pointer left the panel, the keyboard goes back (SPEC §10).
+---interactive: the pointer left the panel, the keyboard goes back.
 function M.release(inst)
     return kitty.release(inst, inst.spec.profile)
 end

@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: GPL-3.0-or-later
--- v0.3: cards (SPEC §9.2), palettes (§9.4), interactive terminal elements (§10).
+-- v0.3: cards, palettes, interactive terminal elements.
 local T = require("t")
 local F = require("fake_hl")
 local config = require("hyprdesk.config")

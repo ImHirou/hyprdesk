@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// The card look (SPEC §9.2), shared by hyprdesk-media and hyprdesk-card: a rounded box
+// The card look, shared by hyprdesk-media and hyprdesk-card: a rounded box
 // with a fill, a border inside its edge and a soft shadow outside it, from a signed
 // distance field. hyprdesk-media draws it with the GLSL below (the video or picture goes
 // into the content rect); hyprdesk-card draws the same thing on the CPU (card_pixel), once.

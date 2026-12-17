@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: GPL-3.0-or-later
 -- video: a video in a region. Two hosts:
---   host = "media"    — hyprdesk-media (SPEC §6.6): a surface of exactly the box, pause and
+--   host = "media"    — hyprdesk-media: a surface of exactly the box, pause and
 --                       hide by signals, sound, clicks, links through yt-dlp;
 --   host = "mpvpaper" — v0.1: a surface over the whole monitor, the picture placed into the
 --                       box with video-margin-ratio-*; pause over mpv's JSON IPC
@@ -15,7 +15,7 @@ local media = require("hyprdesk.drivers.media")
 local M = { kind = "video", start_timeout = 8000 }
 
 M.HOSTS = { "mpvpaper", "media" }
--- media since the live check of 2026-12-17 (SPEC §16.3, §18); mpvpaper stays as an option
+-- media since the live check of 2026-12-17; mpvpaper stays as an option
 M.DEFAULT_HOST = "media"
 
 local function no_space(v, field)
@@ -117,7 +117,7 @@ end
 function M.mpv_options(inst, full)
     local spec = inst.spec
     local opts = {
-        -- mpv's default scalers cost ~16% of the UHD 630 per 1080p30 video, "fast" ~1% (SPEC §13);
+        -- mpv's default scalers cost ~16% of the UHD 630 per 1080p30 video, "fast" ~1%;
         -- the user's `mpv` options come later and can bring them back
         "profile=fast",
         "input-ipc-server=" .. state.sockfile(inst.id),

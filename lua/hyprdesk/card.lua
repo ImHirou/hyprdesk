@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: GPL-3.0-or-later
--- Cards (SPEC §9.2): a rounded box with a fill, a border and a shadow around an element.
+-- Cards: a rounded box with a fill, a border and a shadow around an element.
 --   validate — the config's `card = …` → a spec whose colors may still be palette names;
 --   resolve  — palette colors → concrete values (nil while the palette is not known yet);
 --   args     — command-line arguments of hyprdesk-media --card and hyprdesk-card.

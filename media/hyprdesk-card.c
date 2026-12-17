@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// hyprdesk-card: the card under a kitty-hosted element (SPEC §9.2) — a rounded box with a
+// hyprdesk-card: the card under a kitty-hosted element — a rounded box with a
 // fill, a border and a shadow on its own layer-shell surface. The element itself stays
 // transparent on top of it.
 //

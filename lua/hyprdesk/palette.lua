@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: GPL-3.0-or-later
--- Palettes (SPEC §9.4): where the colors of terminal elements and cards come from.
+-- Palettes: where the colors of terminal elements and cards come from.
 --   "kitty"   — the user's kitty theme as is; its colors are read once (bin/hyprdesk-palette)
 --               only for the cards;
 --   "wallust" — a file wallust renders from a template (kitty.conf syntax), watched and

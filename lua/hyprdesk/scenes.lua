@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: GPL-3.0-or-later
--- Scenes (SPEC §7): named sets of elements, each with the base wallpaper or its own.
+-- Scenes: named sets of elements, each with the base wallpaper or its own.
 -- Which scene is active: manual choice → scene_rules top to bottom → default_scene.
 -- Pure logic: the context snapshot comes from the engine.
 

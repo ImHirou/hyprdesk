@@ -30,12 +30,12 @@ M.BATTERY_POLL_MS = 30000
 -- palette = "wallust": how often to look whether wallust rendered new colors (a `test -nt`
 -- in sh; `hyprdesk palette reload` applies them at once)
 M.PALETTE_POLL_MS = 10000
--- interactive kitty panels (SPEC §10): where the pointer is, while one is on the desktop; it
+-- interactive kitty panels: where the pointer is, while one is on the desktop; it
 -- must stay on the panel this many polls before leaving gives the keyboard back
 M.POINTER_POLL_MS = 150
 M.POINTER_DWELL = 2
 -- a new scene must hold this long before the switch: with the 50 ms event debounce, quick
--- flipping through workspaces does not jerk the scene (SPEC §7.2: 150 ms in total)
+-- flipping through workspaces does not jerk the scene (150 ms in total)
 M.SCENE_HOLD_MS = 100
 
 ---States with a live process and a known layer situation.
@@ -889,7 +889,7 @@ function Engine:tick()
     self:schedule_wake(wake, now)
     self:save()
     if t0 then
-        -- SPEC §14: evaluate() budget is under 1 ms for 20 elements
+        -- evaluate() budget: under 1 ms for 20 elements
         log.debug("tick: %.3f ms CPU, %d command(s)", ((state.thread_ns() or t0) - t0) / 1e6, #out)
     end
 end

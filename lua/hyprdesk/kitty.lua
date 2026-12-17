@@ -13,7 +13,7 @@ local M = {}
 -- Panels are decoration, not terminals: no mouse selection or copying, an arrow pointer,
 -- no scrollback. (kitty cannot let clicks pass through; on an empty desktop that is fine.)
 -- dynamic_background_opacity: glass panels set their underlay at run time, so they share
--- the kitty process with plain panels (SPEC §9.1).
+-- the kitty process with plain panels.
 M.BASE = {
     allow_remote_control = "socket-only",
     background_opacity = "0",
@@ -80,7 +80,7 @@ function M.panel(inst, p, program)
         "--margin-right=" .. mg.right,
         "--margin-bottom=" .. mg.bottom,
         "--app-id=" .. inst.namespace,
-        -- interactive (SPEC §10): a click gives the panel the keyboard; mouse goes to the program
+        -- interactive: a click gives the panel the keyboard; mouse goes to the program
         "--focus-policy=" .. (inst.spec.interactive and "on-demand" or "not-allowed"),
         "--single-instance",
         "--instance-group=hyprdesk-" .. p.id,
@@ -167,7 +167,7 @@ end
 
 ---Take the keyboard away from an interactive panel: no focus for a moment, then focusable on
 ---click again. Wayland moves keyboard focus only to another surface, and an empty desktop
----has none to click (SPEC §10).
+---has none to click.
 ---@param inst hyprdesk.Instance
 ---@param p hyprdesk.KittyProfile
 ---@return string

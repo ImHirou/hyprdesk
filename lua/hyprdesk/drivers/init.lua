@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: GPL-3.0-or-later
--- Driver registry and the driver contract (SPEC §6.7). Drivers are pure functions:
+-- Driver registry and the driver contract. Drivers are pure functions:
 -- spec → validated spec, instance → shell command strings.
 
 ---@class hyprdesk.Driver
@@ -59,7 +59,7 @@
 ---@field streak? integer            consecutive crashes (backoff step)
 ---@field running_since? integer
 ---@field start_at? integer          state.now() of the last spawn (kept while starting, for the next setup)
----cards (SPEC §9.2)
+---cards
 ---@field card? hyprdesk.Card        drawn by this instance's process (hyprdesk-media --card, hyprdesk-card)
 ---@field card_margin? integer[]     surface around the box for the shadow: top, right, bottom, left
 ---@field companion? string         id of the card instance under this kitty element

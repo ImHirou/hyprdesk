@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: GPL-3.0-or-later
--- Reference command lines of the drivers (SPEC §6.7: drivers are pure functions).
+-- Reference command lines of the drivers (drivers are pure functions).
 local T = require("t")
 local desk = require("hyprdesk")
 local config = require("hyprdesk.config")

@@ -22,7 +22,7 @@ for _, k in ipairs(M.KEYS) do
     KNOWN[k] = true
 end
 
--- wallust renders examples/wallust/hyprdesk.conf here (see README)
+-- wallust renders examples/wallust/hyprdesk.conf here (how: the header of that template)
 M.WALLUST_FILE = "~/.cache/hyprdesk/wallust.conf"
 
 ---@class hyprdesk.Palette

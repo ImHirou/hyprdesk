@@ -1,31 +1,31 @@
 # hyprdesk
 
-Живой рабочий стол для Hyprland 0.57+ на Lua: видео, терминальные программы, ASCII и
-картинки прямо на обоях. Открыл окно — всё замерло и не тратит CPU.
+A live desktop for Hyprland 0.57+, written in Lua: videos, terminal programs, ASCII art and
+pictures right on your wallpaper. Open a window and everything freezes, using no CPU.
 
-![Пять сцен на пяти воркспейсах](docs/showcase/hero.webp)
+![Five scenes on five workspaces](docs/showcase/hero.webp)
 
 | | |
 |:-:|:-:|
-| ![Эфир с YouTube и cava](docs/showcase/stream.webp) | ![Фильм с YouTube символами](docs/showcase/ascii.webp) |
-| Видео и эфиры по ссылке | YouTube символами, вживую |
-| ![Логотип проходит все раскладки](docs/showcase/layouts.webp) | ![Терминальные программы](docs/showcase/terminals.webp) |
-| Раскладка на лету, без перезапуска | Любые терминальные программы |
-| ![Палитра на лету](docs/showcase/palette.webp) | ![Окно закрывает один элемент](docs/showcase/rules.webp) |
-| Палитра на лету | Окно закрыло элемент — пауза только у него |
+| ![A YouTube stream with cava](docs/showcase/stream.webp) | ![A YouTube film as characters](docs/showcase/ascii.webp) |
+| Videos and live streams by link | YouTube as text, live |
+| ![The logo walks through every layout](docs/showcase/layouts.webp) | ![Terminal programs](docs/showcase/terminals.webp) |
+| Layouts change on the fly, no restart | Any terminal program |
+| ![The palette changes on the fly](docs/showcase/palette.webp) | ![A window covers one element](docs/showcase/rules.webp) |
+| Palette on the fly | A window covers an element — only that one pauses |
 
-## Установка
+## Install
 
 ```sh
 git clone https://github.com/ImHirou/hyprdesk ~/.local/share/hyprdesk
 ~/.local/share/hyprdesk/install.sh
 ```
 
-Проверит зависимости (`--deps` поставит их через pacman), соберёт медиа-хост, добавит
-команду `hyprdesk` и, спросив, подключит плагин в `hyprland.lua`. Удалить:
+It checks the dependencies (`--deps` installs them with pacman), builds the media host, adds
+the `hyprdesk` command and, if you agree, hooks the plugin into `hyprland.lua`. To remove:
 `install.sh --uninstall`.
 
-## Конфиг
+## Config
 
 ```lua
 local desk = require("hyprdesk")
@@ -44,18 +44,18 @@ desk.setup({
 })
 ```
 
-Больше — в [examples/](examples/), все поля и правила — в [SPEC.md](SPEC.md).
+More in [examples/](examples/); every field and rule is in [SPEC.md](SPEC.md) (in Russian).
 
 ```sh
-hyprdesk status                           # что запущено и почему
-hyprdesk pause                            # всё на паузу; resume — обратно
-hyprdesk scene work                       # сцена руками; scene auto — снова по правилам
-hyprdesk prepare video.mp4 --box 768x864  # перекодировать под элемент (VA-API)
-examples/showcase/run start               # сцены с анимаций выше на WS 6–10; run stop — обратно
+hyprdesk status                           # what runs and why
+hyprdesk pause                            # pause everything; resume to undo
+hyprdesk scene work                       # pick a scene by hand; scene auto to go back to rules
+hyprdesk prepare video.mp4 --box 768x864  # transcode for an element (VA-API)
+examples/showcase/run start               # the scenes above on workspaces 6–10; run stop to undo
 ```
 
 ---
 
-GPL-3.0-or-later · В анимациях: эфир [Claude FM](https://www.youtube.com/watch?v=tRsQsTMvPNg),
-[Spring](https://www.youtube.com/watch?v=WhWc3b3KhnY) © Blender Studio (CC BY 4.0), логотип и
-обои Hyprland (BSD-3-Clause).
+GPL-3.0-or-later · In the animations: the [Claude FM](https://www.youtube.com/watch?v=tRsQsTMvPNg)
+live stream, [Spring](https://www.youtube.com/watch?v=WhWc3b3KhnY) © Blender Studio (CC BY 4.0),
+the Hyprland logo and wallpapers (BSD-3-Clause).

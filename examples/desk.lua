@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: GPL-3.0-or-later
--- The scene from SPEC §3 without scenes (one set of elements); examples/scenes.lua has
+-- A desk without scenes (one set of elements); examples/scenes.lua has
 -- several. Paths are examples: replace them with your own files.
 --
 -- Prepare videos once (VA-API, sized for the element):

@@ -210,7 +210,7 @@ else
     example='-- clock = desk.term({ cmd = { "tty-clock", "-c" }, box = desk.region.right({ padding = "10%" }) }),'
 fi
 block="$begin
--- hyprdesk: a live desktop. Examples: $root/examples, every field: $root/SPEC.md
+-- hyprdesk: a live desktop. Examples: $root/examples
 local hyprdesk_lua = \"$root/lua\"
 package.path = hyprdesk_lua .. \"/?.lua;\" .. hyprdesk_lua .. \"/?/init.lua;\" .. package.path
 local desk = require(\"hyprdesk\")

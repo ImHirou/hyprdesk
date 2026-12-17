@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: GPL-3.0-or-later
--- Scenes (SPEC §7): a day desk, a quiet night with its own wallpaper, a work desk on
+-- Scenes: a day desk, a quiet night with its own wallpaper, a work desk on
 -- workspace 4, a light scene on battery. Paths are examples: replace them with your own.
 --
 -- Prepare the video wallpaper once (VA-API, sized for the screen):

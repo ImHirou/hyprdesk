@@ -44,7 +44,7 @@ desk.setup({
 })
 ```
 
-More in [examples/](examples/); every field and rule is in [SPEC.md](SPEC.md) (in Russian).
+More in [examples/](examples/).
 
 ```sh
 hyprdesk status                           # what runs and why

@@ -15,7 +15,7 @@ local M = {}
 ---@field flags table<string, boolean>
 ---@field on_battery boolean
 ---@field time integer                    minutes since local midnight
----@field scene string
+---@field scene string                    active scene (the one before the switch, inside scene_rules)
 
 local STRENGTH = { run = 0, pause = 1, hide = 2, stop = 3 }
 M.STRENGTH = STRENGTH
@@ -309,6 +309,7 @@ function compile_cond(c, needs, what)
     fail(("%s: unknown condition %q"):format(what, tostring(key)))
     error("unreachable")
 end
+M.compile_cond = compile_cond
 
 ---@alias hyprdesk.Target fun(inst: hyprdesk.Instance): boolean
 
@@ -328,6 +329,11 @@ local function compile_targets(t, known, what, warnings)
         if t == "all" then
             return function()
                 return true
+            end
+        elseif t == "wallpaper" then
+            -- the base wallpaper and the wallpapers of scenes
+            return function(inst)
+                return inst.spec.kind == "wallpaper"
             end
         end
         local tag = t:match("^@(.+)$")

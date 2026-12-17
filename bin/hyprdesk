@@ -11,6 +11,7 @@ usage: hyprdesk <command> [args]
 
   pause|resume|toggle|force|stop|start|restart [target]
                      target: all (default), <id>, @tag, wallpaper, or a comma list
+  scene [name|auto]  show the active scene, choose one by hand, or go back to automatic
   flag <name> on|off set a flag for rules ("flag:<name>"), e.g. idle, locked
   status             elements, states, rules, flags
   log [-f]           last lines of the log (-f: follow)
@@ -228,7 +229,9 @@ case $cmd in
         kill_all
         ;;
     scene)
-        die "scenes arrive in v0.2"
+        [ $# -le 1 ] || die "usage: hyprdesk scene [name|auto]"
+        [ $# -eq 1 ] && check_word "$1"
+        lua_cli scene "${1-}"
         ;;
     ''|-h|--help|help)
         usage

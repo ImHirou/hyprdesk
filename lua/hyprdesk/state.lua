@@ -62,6 +62,13 @@ function M.now()
     return math.floor((up or os.time()) * 1000)
 end
 
+---Seconds since local midnight (scene and rule clocks). Tests replace this function.
+---@return integer
+function M.daytime()
+    local t = os.date("*t") --[[@as osdate]]
+    return t.hour * 3600 + t.min * 60 + t.sec
+end
+
 ---CPU time of the calling thread in nanoseconds (/proc/thread-self/schedstat). os.clock()
 ---would count all threads of Hyprland. Used to time evaluations in debug mode.
 ---@return integer|nil

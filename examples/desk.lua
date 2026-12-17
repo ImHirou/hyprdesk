@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: GPL-3.0-or-later
--- The scene from SPEC §3, in the form v0.1 understands (scenes, glass and cards come
--- later). Paths are examples: replace them with your own files.
+-- The scene from SPEC §3 without scenes (one set of elements); examples/scenes.lua has
+-- several. Paths are examples: replace them with your own files.
 --
 -- Prepare videos once (VA-API, sized for the element):
 --   hyprdesk prepare ~/Videos/wallpaper.mp4 --box 1920x1080 --fps 30

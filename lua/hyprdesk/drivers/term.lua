@@ -103,7 +103,7 @@ function M.restart_key(spec, _box)
     end
     return proc.hash(proc.canon({
         kind = spec.kind, cmd = cmd, once = spec.once or false, cwd = spec.cwd, env = spec.env,
-        profile = spec.profile.id, layer = spec.layer,
+        profile = spec.profile.id, layer = spec.layer, glass = spec.glass or nil,
     }))
 end
 
@@ -140,11 +140,16 @@ function M.move(inst)
     return kitty.move(inst, inst.spec.profile)
 end
 
+---Once the program's PID is known: glass underlay, transparent color0.
 function M.ready(inst)
-    if inst.spec.transparent_black then
-        return kitty.transparent_black(inst, inst.spec.profile)
+    local spec, out = inst.spec, {}
+    if spec.glass then
+        out[#out + 1] = kitty.glass(inst, spec.profile, spec.glass)
     end
-    return nil
+    if spec.transparent_black then
+        out[#out + 1] = kitty.transparent_black(inst, spec.profile, spec.glass and spec.glass.alpha or 0)
+    end
+    return #out > 0 and table.concat(out, "\n") or nil
 end
 
 function M.stop(inst)

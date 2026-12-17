@@ -100,6 +100,14 @@ function M.signal_group(pid, sig)
     return ("kill -%s -- -%d"):format(sig, pid)
 end
 
+---Signal one process (not its group). `sig` is a name kill(1) knows: USR1, RTMIN+1…
+---@param pid integer
+---@param sig string
+---@return string
+function M.signal(pid, sig)
+    return ("kill -s %s %d"):format(sig, pid)
+end
+
 ---Stop a process group, waking it first if it is frozen (a stopped process would not act
 ---on SIGTERM until SIGCONT).
 ---@param pid integer

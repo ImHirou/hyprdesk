@@ -8,6 +8,7 @@
 ---@field shared_namespace? boolean  the layer namespace is not unique: match layers by PID
 ---@field start_timeout? integer     ms to wait for the layer (default 5000)
 ---@field pause_file? boolean        the engine keeps <id>.pause ("yes"/"no") current for pause/resume
+---                                  (spec.shared_namespace / spec.pause_file: the same per element)
 ---@field validate fun(spec: table, cfg: hyprdesk.Config): table  normalized spec or error("message")
 ---@field restart_key fun(spec: table, box: hyprdesk.Box): string  change → new process
 ---@field namespace? fun(inst: hyprdesk.Instance): string           default "hyprdesk:<id>@<mon>"
@@ -39,6 +40,9 @@
 ---@field seq integer               declaration order
 ---engine bookkeeping (reconcile.lua)
 ---@field want? string              last wanted action
+---@field rules_want? string        what the pause rules alone want (before the scene)
+---@field in_scene? boolean         member of the active scene
+---@field held? boolean             old scene's wallpaper, kept until the new one is up
 ---@field active_rules? integer[]
 ---@field gen? integer              bumps to cancel pending timers of this instance
 ---@field waiting? boolean          waits for the first panel of its kitty profile

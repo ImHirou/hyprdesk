@@ -15,7 +15,7 @@ local reconcile = require("hyprdesk.reconcile")
 
 local M = {}
 
-M.VERSION = "0.1.0"
+M.VERSION = "0.2.0-dev"
 M.MIN_HYPRLAND = "0.57"
 
 drivers.register("term", require("hyprdesk.drivers.term"))
@@ -141,7 +141,7 @@ local function attach(e)
     for _, ev in ipairs(WINDOW_EVENTS) do
         hlx.on(ev, poke)
     end
-    if e.policy.needs.window_props then
+    if e.needs.window_props then
         -- titles change often (terminals, browsers): only when a rule looks at them
         hlx.on("window.title", poke)
         hlx.on("window.class", poke)
@@ -313,6 +313,19 @@ function M.restart(target)
     end, target or "all")
 end
 
+---Choose the active scene by hand; "auto" returns to scene_rules / default_scene.
+---Without an argument: the active scene's name.
+---@param name? string
+---@return string|nil scene, string|nil err
+function M.scene(name)
+    return call(function(e, n)
+        if n == nil then
+            return e.scene or e.scenes.default
+        end
+        return e:set_scene(n)
+    end, name)
+end
+
 ---External flag for rules ("flag:<name>"), e.g. idle or locked.
 ---@param name string
 ---@param on boolean
@@ -409,6 +422,17 @@ function M.cli_impl(cmd, a, b)
         end
         local ok, err = M.flag(a --[[@as string]], b == "on")
         return ok and ("flag %s %s"):format(a, b) or ("error: " .. tostring(err))
+    elseif cmd == "scene" then
+        if a == nil or a == "" then
+            local s = M.status()
+            if not s then
+                return "error: hyprdesk is not running"
+            end
+            return ("%s (%s) · scenes: %s"):format(s.scene or "-", s.manual_scene and "manual" or (s.scene_why or "auto"),
+                table.concat(s.scenes, ", "))
+        end
+        local r, err = M.scene(a)
+        return r and ("scene: %s"):format(r) or ("error: " .. tostring(err))
     elseif cmd == "status" then
         return M.status_text()
     elseif cmd == "box" then

@@ -11,6 +11,7 @@ local proc = require("hyprdesk.proc")
 local layout = require("hyprdesk.layout")
 local drivers = require("hyprdesk.drivers")
 local policy_mod = require("hyprdesk.policy")
+local scenes_mod = require("hyprdesk.scenes")
 
 local M = {}
 
@@ -23,7 +24,9 @@ M.CRASH_WINDOW_MS = 120000
 M.CRASH_LIMIT = 5
 M.STABLE_MS = 60000
 M.BATTERY_POLL_MS = 30000
-M.CLOCK_POLL_MS = 60000
+-- a new scene must hold this long before the switch: with the 50 ms event debounce, quick
+-- flipping through workspaces does not jerk the scene (SPEC §7.2: 150 ms in total)
+M.SCENE_HOLD_MS = 100
 
 ---States with a live process and a known layer situation.
 local LIVE = { running = true, paused = true, hidden = true }
@@ -34,6 +37,14 @@ local LIVE = { running = true, paused = true, hidden = true }
 ---@field instances table<string, hyprdesk.Instance>
 ---@field order string[]
 ---@field policy hyprdesk.Policy
+---@field scenes hyprdesk.Scenes
+---@field needs table<string, boolean>  what the pause rules and scene rules look at
+---@field scene string|nil           active scene
+---@field scene_why string|nil       "manual", "rule #2", "default"
+---@field manual_scene string|nil    chosen by desk.scene(); persists until "auto"
+---@field scene_cand? {name: string, since: integer}  a switch waiting out SCENE_HOLD_MS
+---@field scene_now? boolean         switch without the hold (manual choice)
+---@field scene_settled? boolean     the first choice after setup() was made
 ---@field mon hyprdesk.Monitor|nil
 ---@field modes table<string, string>
 ---@field flags table<string, boolean>
@@ -61,12 +72,30 @@ function M.new(cfg, bin)
         known[id] = true
     end
     local policy, errors, warnings = policy_mod.new(cfg.rules, known)
+    local scenes, s_errors, s_warnings = scenes_mod.new(cfg)
+    for _, m in ipairs(s_errors) do
+        errors[#errors + 1] = m
+    end
+    for _, m in ipairs(s_warnings) do
+        warnings[#warnings + 1] = m
+    end
+    local needs = {}
+    for _, t in ipairs({ policy.needs, scenes.needs }) do
+        for k, v in pairs(t) do
+            needs[k] = needs[k] or v
+        end
+    end
+    local sc = type(saved.scene) == "table" and saved.scene or {}
     local self = setmetatable({
         cfg = cfg,
         bin = bin,
         instances = {},
         order = {},
         policy = policy,
+        scenes = scenes,
+        needs = needs,
+        scene = scenes:has(sc.active) and sc.active or nil,
+        manual_scene = scenes:has(sc.manual) and sc.manual or nil,
         saved = saved,
         modes = type(saved.modes) == "table" and saved.modes or {},
         flags = type(saved.flags) == "table" and saved.flags or {},
@@ -113,7 +142,7 @@ function Engine:set_state(inst, to, why)
         local fn = quiet and log.debug or log.info
         fn("%s: %s → %s%s", inst.id, inst.state, to, why and (" (" .. why .. ")") or "")
         inst.state = to
-        if inst.driver.pause_file and (to == "paused" or to == "running") then
+        if (inst.spec.pause_file or inst.driver.pause_file) and (to == "paused" or to == "running") then
             -- read by the IPC helper when it runs, so the last wanted state wins even if
             -- two batches overtake each other
             state.write_file(state.path(inst.id .. ".pause"), to == "paused" and "yes" or "no")
@@ -204,12 +233,20 @@ function Engine:build(out)
             end
             if not shared(inst) and not self.rules_set[inst.namespace] then
                 self.rules_set[inst.namespace] = true
-                local anim = spec.animation
-                if anim == "none" then
-                    hlx.layer_rule({ match = { namespace = inst.namespace }, no_anim = true })
+                local rule = { match = { namespace = inst.namespace } } ---@type HL.LayerRuleSpec
+                if spec.animation == "none" then
+                    rule.no_anim = true
                 else
-                    hlx.layer_rule({ match = { namespace = inst.namespace }, animation = anim })
+                    rule.animation = spec.animation
                 end
+                if spec.glass then
+                    -- blur follows the underlay: pixels more transparent than it stay unblurred
+                    rule.blur = true
+                    rule.ignore_alpha = math.floor(spec.glass.alpha * 80) / 100
+                end
+                hlx.layer_rule(rule)
+            elseif spec.glass and shared(inst) then
+                log.warn("%s: glass needs its own layer namespace (host = \"media\")", id)
             end
             order[#order + 1] = id
             seen[id] = true
@@ -278,13 +315,18 @@ function Engine:adopt(out)
         if stopped[id] or self.instances[id] then
             return
         end
+        stopped[id] = true
         local info = state.probe(id, pid)
         if info then
-            stopped[id] = true
             log.info("%s: not in the config any more, stopping pid %d", id, info.pid)
             out[#out + 1] = proc.terminate_group(info.pid)
-            out[#out + 1] = "rm -f " .. proc.quote(state.pidfile(id)) .. " " .. proc.quote(state.sockfile(id))
         end
+        -- its runtime files go too, whether the process was still running or not
+        local files = {}
+        for _, ext in ipairs({ ".pid", ".sock", ".token", ".pause" }) do
+            files[#files + 1] = proc.quote(state.path(id .. ext))
+        end
+        out[#out + 1] = "rm -f " .. table.concat(files, " ")
     end
     for id, s in pairs(saved) do
         stop_orphan(id, state.read_pid(id) or (type(s) == "table" and s.pid or nil))
@@ -293,6 +335,15 @@ function Engine:adopt(out)
         local id = l.namespace:match("^hyprdesk:(.+)$")
         if id then
             stop_orphan(id, state.read_pid(id))
+        end
+    end
+    -- manual modes and crash history of elements that left the config
+    for _, t in ipairs({ self.modes, self.crashes }) do
+        for id in pairs(t) do
+            if not self.instances[id] then
+                t[id] = nil
+                self.dirty = true
+            end
         end
     end
 end
@@ -316,7 +367,7 @@ function Engine:start()
     end
     self.started = true
     self:adopt(out)
-    if self.policy.needs.battery then
+    if self.needs.battery then
         out[#out + 1] = state.discover_power_cmd(proc.quote)
         hlx.timer(function()
             self:poll_battery()
@@ -325,13 +376,23 @@ function Engine:start()
             self:poll_battery()
         end, M.BATTERY_POLL_MS, true)
     end
-    if self.policy.needs.time then
-        hlx.timer(function()
-            self:poke(0)
-        end, M.CLOCK_POLL_MS, true)
+    if self.needs.time then
+        self:arm_clock()
     end
     self:flush(out)
     self:tick()
+end
+
+---Re-evaluate right after every minute boundary (time conditions of rules and scenes).
+function Engine:arm_clock()
+    local ms = (60 - state.daytime() % 60) * 1000 + 50
+    hlx.timer(function()
+        if self.detached then
+            return
+        end
+        self:poke(0)
+        self:arm_clock()
+    end, ms)
 end
 
 function Engine:poll_battery()
@@ -410,16 +471,74 @@ end
 function Engine:context()
     local mon = hlx.monitor(self.mon.name) or self.mon --[[@as hyprdesk.Monitor]]
     local snap = hlx.snapshot(mon)
-    local t = os.date("*t") --[[@as osdate]]
     return {
         monitor = mon,
         active_window = snap.active_window,
         windows = snap.windows,
         flags = self.flags,
         on_battery = self.battery,
-        time = t.hour * 60 + t.min,
-        scene = "default",
+        time = state.daytime() // 60,
+        scene = self.scene or self.scenes.default,
     }
+end
+
+---Choose the scene. A new automatic choice must hold SCENE_HOLD_MS; the first choice after
+---setup() and a manual one apply at once.
+---@param ctx hyprdesk.Ctx
+---@param now integer
+---@return integer|nil wake
+function Engine:pick_scene(ctx, now)
+    local want, why = self.scenes:choose(ctx, self.manual_scene)
+    local settled = self.scene_settled
+    self.scene_settled = true
+    if want == self.scene then
+        self.scene_cand = nil
+        if why ~= self.scene_why then
+            self.scene_why = why
+            self.dirty = true
+        end
+        return nil
+    end
+    if not settled or self.scene_now then
+        self:switch_scene(want, why)
+        return nil
+    end
+    local c = self.scene_cand
+    if not c or c.name ~= want then
+        c = { name = want, since = now }
+        self.scene_cand = c
+    end
+    if now - c.since >= M.SCENE_HOLD_MS then
+        self:switch_scene(want, why)
+        return nil
+    end
+    return c.since + M.SCENE_HOLD_MS
+end
+
+---@param name string
+---@param why string
+function Engine:switch_scene(name, why)
+    log.info("scene: %s → %s (%s)", self.scene or "-", name, why)
+    self.scene, self.scene_why, self.scene_cand = name, why, nil
+    self.dirty = true
+end
+
+---While the wallpaper of the new scene is not up yet, the old one stays as it is: the
+---switch never shows an empty background. Called after the wants are known, before drive.
+function Engine:hold_wallpaper()
+    local wid = self.scenes.wallpaper[self.scene]
+    local new = wid and self.instances[wid .. "@" .. self.mon.name] or nil
+    local pending = new ~= nil and (new.want == "run" or new.want == "pause")
+        and new.state ~= "running" and new.state ~= "paused" and new.state ~= "failed"
+    for _, id in ipairs(self.order) do
+        local inst = self.instances[id]
+        inst.held = nil
+        if pending and inst ~= new and inst.spec.kind == "wallpaper" and not inst.in_scene
+            and (inst.state == "running" or inst.state == "paused") then
+            inst.want = inst.rules_want
+            inst.held = true
+        end
+    end
 end
 
 ---One evaluation: rules → wanted actions → transitions → one exec.
@@ -430,16 +549,28 @@ function Engine:tick()
     local t0 = log.debug_enabled and state.thread_ns() or nil
     local now = state.now()
     local ctx = self:context()
+    local wake = self:pick_scene(ctx, now)
+    self.scene_now = nil
+    ctx.scene = self.scene --[[@as string]]
     local out = {}
-    local wake
     for _, id in ipairs(self.order) do
         local inst = self.instances[id]
         local want, w, active = self.policy:decide(ctx, inst, self.modes[id] or "auto", now)
-        inst.want, inst.active_rules = want, active
         if w and (not wake or w < wake) then
             wake = w
         end
-        self:drive(inst, want, out, now)
+        inst.rules_want, inst.active_rules = want, active
+        inst.in_scene = self.scenes:contains(ctx.scene, inst.element)
+        if not inst.in_scene then
+            -- outside the active scene: hidden (back at once) or stopped (memory freed)
+            want = policy_mod.stronger(want, inst.spec.inactive or "hide")
+        end
+        inst.want = want
+    end
+    self:hold_wallpaper()
+    for _, id in ipairs(self.order) do
+        local inst = self.instances[id]
+        self:drive(inst, inst.want, out, now)
     end
     self:flush(out)
     self:schedule_wake(wake, now)
@@ -940,6 +1071,23 @@ function Engine:restart(target)
     return #list
 end
 
+---Choose a scene by hand ("auto": back to scene_rules / default_scene).
+---@param name string
+---@return string scene name or "auto"
+function Engine:set_scene(name)
+    if name == "auto" then
+        self.manual_scene = nil
+    elseif not self.scenes:has(name) then
+        error(("no scene %s (scenes: %s)"):format(tostring(name), table.concat(self.scenes.names, ", ")), 0)
+    else
+        self.manual_scene = name
+    end
+    self.scene_now = true
+    self.dirty = true
+    self:poke(0)
+    return self.manual_scene or "auto"
+end
+
 ---@param name string
 ---@param on boolean
 function Engine:set_flag(name, on)
@@ -961,7 +1109,10 @@ function Engine:save()
             geo = inst.box and layout.geo(inst.box) or nil,
         }
     end
-    local t = { version = 1, instances = inst_t, modes = self.modes, flags = self.flags, crashes = self.crashes }
+    local t = {
+        version = 1, instances = inst_t, modes = self.modes, flags = self.flags, crashes = self.crashes,
+        scene = { active = self.scene, manual = self.manual_scene },
+    }
     local text = state.serialize(t, 0)
     if text == self.last_saved then
         return
@@ -1010,6 +1161,7 @@ function Engine:status()
         list[#list + 1] = {
             id = inst.id, kind = inst.spec.kind, state = inst.state, want = inst.want, pid = inst.pid,
             box = inst.box, mode = self.modes[id] or "auto", active_rules = inst.active_rules,
+            in_scene = inst.in_scene ~= false, held = inst.held,
         }
     end
     local flags = {}
@@ -1022,6 +1174,8 @@ function Engine:status()
     return {
         monitor = self.mon and self.mon.name, started = self.started, instances = list, flags = flags,
         on_battery = self.battery,
+        scene = self.scene, scene_why = self.scene_why, manual_scene = self.manual_scene,
+        scenes = self.scenes.names, implicit_scene = self.scenes.implicit,
     }
 end
 
@@ -1031,12 +1185,19 @@ function Engine:status_text()
     local lines = {}
     lines[#lines + 1] = ("hyprdesk — %s, %d element(s)%s"):format(s.monitor or "no monitor", #s.instances,
         s.started and "" or " (waiting for a monitor)")
+    if not s.implicit_scene then
+        lines[#lines + 1] = ("  scene: %s (%s) · scenes: %s"):format(s.scene or "-", s.scene_why or "not chosen yet",
+            table.concat(s.scenes, ", "))
+    end
     for _, i in ipairs(s.instances) do
         local extra = {}
+        if not i.in_scene then
+            extra[#extra + 1] = i.held and "old scene, held until the new wallpaper is up" or "not in the scene"
+        end
         if i.mode ~= "auto" then
             extra[#extra + 1] = "mode " .. i.mode
         end
-        if i.want and i.want ~= "run" then
+        if i.want and i.want ~= "run" and i.in_scene then
             extra[#extra + 1] = "want " .. i.want
         end
         if i.active_rules and #i.active_rules > 0 then

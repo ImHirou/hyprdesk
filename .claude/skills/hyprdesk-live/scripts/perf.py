@@ -6,6 +6,8 @@ Usage: perf.py [seconds=5] [extra process names...]
 Tracks Hyprland, Quickshell, kitty, mpv/mpvpaper and common scene programs by
 default, plus every process whose command line mentions "hyprdesk".
 GPU busy % = 100 - share of the window the GPU spent in RC6 (idle).
+Per process: GPU render and video (decode) engine time from DRM fdinfo, as % of the
+window. Unlike RC6 this is not blurred by other programs (Quickshell, cava).
 """
 import glob
 import os
@@ -66,6 +68,33 @@ def cpu_ticks(pid):
     return int(fields[11]) + int(fields[12])  # utime + stime
 
 
+def gpu_ns(pid):
+    """Engine busy time (ns) of a process over all its DRM clients: {"render": n, "video": n}."""
+    clients = {}
+    try:
+        fds = os.listdir(f"/proc/{pid}/fdinfo")
+    except OSError:
+        return {}
+    for fd in fds:
+        text = read_text(f"/proc/{pid}/fdinfo/{fd}")
+        if not text or "drm-client-id" not in text:
+            continue
+        cid, eng = None, {}
+        for line in text.splitlines():
+            key, _, value = line.partition(":")
+            if key == "drm-client-id":
+                cid = value.strip()
+            elif key.startswith("drm-engine-") and value.strip().endswith("ns"):
+                eng[key[len("drm-engine-"):]] = int(value.split()[0])
+        if cid:
+            clients[cid] = eng  # several fds of one client report the same counters
+    total = {}
+    for eng in clients.values():
+        for k, v in eng.items():
+            total[k] = total.get(k, 0) + v
+    return total
+
+
 def rss_mb(pid):
     status = read_text(f"/proc/{pid}/status") or ""
     for line in status.splitlines():
@@ -84,6 +113,7 @@ def main():
     t0 = time.monotonic()
     rc6_0 = read_int(rc6_path) if rc6_path else None
     ticks_0 = {pid: cpu_ticks(pid) for pid in procs}
+    gpu_0 = {pid: gpu_ns(pid) for pid in procs}
 
     freqs = []
     while time.monotonic() - t0 < seconds:
@@ -110,13 +140,15 @@ def main():
         if before is None or after is None:
             continue
         cpu = 100.0 * (after - before) / hz / elapsed
-        rows.append((cpu, pid, comm, rss_mb(pid), cmd))
+        g0, g1 = gpu_0.get(pid, {}), gpu_ns(pid)
+        gpu = {k: 100.0 * (g1.get(k, 0) - g0.get(k, 0)) / (elapsed * 1e9) for k in ("render", "video")}
+        rows.append((cpu, pid, comm, rss_mb(pid), cmd, gpu))
 
-    rows.sort(reverse=True)
-    print(f"{'CPU%':>6} {'RSS MB':>7} {'PID':>7}  COMM / CMD")
+    rows.sort(key=lambda r: r[0] + r[5]["render"] + r[5]["video"], reverse=True)
+    print(f"{'CPU%':>6} {'GPU3D%':>6} {'VIDEO%':>6} {'RSS MB':>7} {'PID':>7}  COMM / CMD")
     total_cpu = total_rss = 0.0
-    for cpu, pid, comm, rss, cmd in rows:
-        print(f"{cpu:6.1f} {rss:7.0f} {pid:>7}  {comm}  {cmd[:90]}")
+    for cpu, pid, comm, rss, cmd, gpu in rows:
+        print(f"{cpu:6.1f} {gpu['render']:6.1f} {gpu['video']:6.1f} {rss:7.0f} {pid:>7}  {comm}  {cmd[:80]}")
         if "hyprdesk" in cmd:
             total_cpu += cpu
             total_rss += rss

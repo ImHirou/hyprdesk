@@ -6,6 +6,7 @@ local config = require("hyprdesk.config")
 local drivers = require("hyprdesk.drivers")
 local layout = require("hyprdesk.layout")
 local state = require("hyprdesk.state")
+local media = require("hyprdesk.drivers.media")
 
 local MON = { name = "eDP-1", w = 1920, h = 1080, scale = 1, reserved = { top = 34, bottom = 0, left = 0, right = 0 } }
 
@@ -47,7 +48,7 @@ T.test("term: kitten panel line with exact geometry", function()
         .. " --detached-log=" .. rt("kitty-" .. p.id .. ".log")
         .. " -o allow_remote_control=socket-only -o background_opacity=0 -o clear_all_mouse_actions=yes"
         .. " -o confirm_os_window_close=0 -o cursor_blink_interval=0 -o cursor_trail=0"
-        .. " -o default_pointer_shape=arrow -o scrollback_lines=0 -o window_padding_width=0"
+        .. " -o default_pointer_shape=arrow -o dynamic_background_opacity=yes -o scrollback_lines=0 -o window_padding_width=0"
         .. " /opt/hd/bin/hyprdesk-run --hash " .. inst.hash .. " matrix@eDP-1 --"
         .. " cmatrix -b -u 6 -C magenta"
     T.eq(d.spawn(inst), want)
@@ -152,20 +153,20 @@ end)
 
 T.test("image: icat with the box in pixels; geometry is in the restart key", function()
     local inst, d = make("pic", desk.image({ src = "/p/a b.png", box = desk.region.center({ w = 400, h = 300 }), fit = "contain" }))
-    T.ok(d.static)
+    T.ok(inst.spec.static)
     T.contains(d.spawn(inst), "/opt/hd/bin/hyprdesk-ascii --icat --fit contain --px 400x300 -- '/p/a b.png'")
-    T.eq(d.pause, nil)
+    T.eq(d.pause(inst), nil)
     T.ok(d.move == nil, "re-scaling needs a restart")
 end)
 
 T.test("video: mpvpaper with margins in ratios and IPC pause", function()
     local inst, d = make("clip", desk.video({
-        src = "/v/clip.mp4", box = desk.region.left({ padding = { "10%", 0, "10%", "10%" } }),
+        src = "/v/clip.mp4", host = "mpvpaper", box = desk.region.left({ padding = { "10%", 0, "10%", "10%" } }),
     }), { pid = 77 })
     T.eq(inst.namespace, "mpvpaper")
-    T.ok(d.shared_namespace)
+    T.ok(inst.spec.shared_namespace)
     local sock = state.sockfile("clip@eDP-1")
-    local opts = "input-ipc-server=" .. sock .. " hwdec=vaapi msg-level=all=warn input-terminal=no osc=no osd-level=0"
+    local opts = "profile=fast input-ipc-server=" .. sock .. " hwdec=vaapi msg-level=all=warn input-terminal=no osc=no osd-level=0"
         .. " no-audio loop-file=inf panscan=1.0"
         .. " video-margin-ratio-left=0.100000 video-margin-ratio-right=0.500000"
         .. " video-margin-ratio-top=0.100000 video-margin-ratio-bottom=0.100000"
@@ -174,24 +175,80 @@ T.test("video: mpvpaper with margins in ratios and IPC pause", function()
     local sync = "/opt/hd/bin/hyprdesk-ipc " .. sock .. " sync-pause " .. state.path("clip@eDP-1.pause") .. " &"
     T.eq(d.pause(inst), sync)
     T.eq(d.resume(inst), sync, "the same command: the wanted state is in the file")
-    T.ok(d.pause_file)
+    T.ok(inst.spec.pause_file)
     T.eq(d.stop(inst), "kill -TERM -- -77; kill -CONT -- -77")
-    T.eq(d.hide, nil, "hide falls back to stop")
+    T.eq(d.hide(inst), nil, "hide falls back to stop")
 end)
 
-T.test("video: sound, fill, raw mpv options; spaces are refused", function()
+T.test("video: mpvpaper with sound, fill, raw mpv options; spaces are refused", function()
     local inst, d = make("v", desk.video({
-        src = "/v.mkv", box = { x = 0, y = 0, w = 10, h = 10 }, fit = "fill", sound = true, volume = 30,
+        src = "/v.mkv", host = "mpvpaper", box = { x = 0, y = 0, w = 10, h = 10 }, fit = "fill", sound = true, volume = 30,
         mpv = { ["video-sync"] = "display-resample", deband = false },
     }))
     local s = d.spawn(inst)
     T.contains(s, " volume=30 loop-file=inf keepaspect=no ")
     T.contains(s, " no-deband video-sync=display-resample'")
     T.not_contains(s, "no-audio")
-    local cfg = config.normalize({ elements = { x = desk.video({ src = "/v", box = { x = 0, y = 0, w = 1, h = 1 }, mpv = { title = "a b" } }) } })
+    local cfg = config.normalize({ elements = { x = desk.video({ src = "/v", host = "mpvpaper", box = { x = 0, y = 0, w = 1, h = 1 }, mpv = { title = "a b" } }) } })
     T.contains(cfg.errors[1], "values with spaces")
-    cfg = config.normalize({ elements = { x = desk.video({ src = "https://youtu.be/x", box = { x = 0, y = 0, w = 1, h = 1 } }) } })
-    T.contains(cfg.errors[1], "links arrive in v0.2")
+    cfg = config.normalize({ elements = { x = desk.video({ src = "https://youtu.be/x", host = "mpvpaper", box = { x = 0, y = 0, w = 1, h = 1 } }) } })
+    T.contains(cfg.errors[1], "links need host = \"media\"")
+end)
+
+T.test("video through hyprdesk-media: exact box, signals to the PID only, hide/show", function()
+    local inst, d = make("clip", desk.video({
+        src = "/v/clip.mp4", host = "media", box = desk.region.left({ padding = { "10%", 0, "10%", "10%" } }),
+    }), { pid = 77 })
+    T.eq(inst.namespace, "hyprdesk:clip@eDP-1")
+    T.ok(not inst.spec.shared_namespace and not inst.spec.pause_file)
+    T.eq(d.spawn(inst), "setsid -f /opt/hd/bin/hyprdesk-run --hash " .. inst.hash .. " clip@eDP-1 --"
+        .. " /opt/hd/bin/hyprdesk-media --output eDP-1 --layer bottom --namespace hyprdesk:clip@eDP-1"
+        .. " --box 192,108,768,864 --fit cover --hwdec vaapi --ipc " .. state.sockfile("clip@eDP-1")
+        .. " --opaque -- /v/clip.mp4")
+    T.eq(d.pause(inst), "kill -s USR1 77")
+    T.eq(d.resume(inst), "kill -s USR2 77")
+    T.eq(d.hide(inst), "kill -s RTMIN 77")
+    T.eq(d.show(inst), "kill -s RTMIN+1 77")
+    T.eq(d.stop(inst), "kill -TERM -- -77; kill -CONT -- -77")
+end)
+
+T.test("video through hyprdesk-media: link, sound, clicks, raw options with spaces", function()
+    local inst, d = make("yt", desk.video({
+        src = "https://youtu.be/x", host = "media", box = { x = 0, y = 0, w = 640, h = 360 }, fit = "contain",
+        sound = true, volume = 30, loop = false, speed = 1.5, fps = 24, interactive = true,
+        mpv = { title = "a b", deband = false },
+    }))
+    local s = d.spawn(inst)
+    T.not_contains(s, "--opaque", "contain leaves transparent margins")
+    T.contains(s, " --sound --volume 30 --no-loop --speed 1.5 --fps 24"
+        .. " --ytdl-format 'bv[vcodec!^=av01]+ba/b[vcodec!^=av01]' --ytdl-sort res:360,fps:30,+vcodec:avc")
+    T.contains(s, " --interactive --on-click '/opt/hd/bin/hyprdesk toggle yt'")
+    T.contains(s, " --mpv deband=no --mpv 'title=a b' -- https://youtu.be/x")
+    local quiet = make("q", desk.video({ src = "https://youtu.be/x", host = "media", box = { x = 0, y = 0, w = 700, h = 400 } }))
+    T.contains(d.spawn(quiet), "--ytdl-format 'bv[vcodec!^=av01]/b[vcodec!^=av01]' --ytdl-sort res:480,fps:30,+vcodec:avc")
+    T.eq(media.ytdl_sort(1080), "res:1080,fps:30,+vcodec:avc")
+    T.eq(media.ytdl_sort(1600), "res:1080,fps:30,+vcodec:avc", "at most 1080p")
+    local own = make("o", desk.video({ src = "https://youtu.be/x", host = "media", ytdl_format = "best", box = { x = 0, y = 0, w = 1, h = 1 } }))
+    T.contains(d.spawn(own), "--ytdl-format best -- ")
+    T.not_contains(d.spawn(own), "--ytdl-sort")
+    local cfg = config.normalize({ elements = { x = desk.video({ src = "/v", host = "mpvpaper", box = { x = 0, y = 0, w = 1, h = 1 }, interactive = true }) } })
+    T.contains(cfg.errors[1], "interactive needs host = \"media\"")
+    cfg = config.normalize({ elements = { x = desk.video({ src = "/v", host = "vlc", box = { x = 0, y = 0, w = 1, h = 1 } }) } })
+    T.contains(cfg.errors[1], "host must be one of mpvpaper, media")
+end)
+
+T.test("default host is hyprdesk-media; host = \"mpvpaper\" keeps the v0.1 key", function()
+    local v = make("c", desk.video({ src = "/v.mp4", box = { x = 0, y = 0, w = 10, h = 10 } }))
+    T.eq(v.spec.host, "media")
+    T.eq(v.namespace, "hyprdesk:c@eDP-1")
+    local w, wd = make("wallpaper", desk.wallpaper({ src = "/w.mp4" }))
+    T.eq(w.spec.host, "media")
+    T.contains(wd.spawn(w), "/opt/hd/bin/hyprdesk-media --output eDP-1 --layer background")
+    local old, od = make("wallpaper", desk.wallpaper({ src = "/w.mp4", host = "mpvpaper" }))
+    T.ok(old.hash ~= w.hash, "moving to hyprdesk-media restarts the wallpaper once")
+    local key = od.restart_key(old.spec, old.box)
+    old.spec.host = nil
+    T.eq(od.restart_key(old.spec, old.box), key, "the v0.1 key had no host field")
 end)
 
 T.test("wallpaper: picture through awww, video through mpvpaper", function()
@@ -203,10 +260,57 @@ T.test("wallpaper: picture through awww, video through mpvpaper", function()
         .. " --namespace .hyprdesk-eDP-1 --layer background --no-cache --quiet\n")
     T.contains(s, "until awww img --namespace .hyprdesk-eDP-1 --outputs eDP-1 --resize crop --transition-type fade /w/night.png")
     T.eq(d.pause(inst), nil)
-    local v, vd = make("wallpaper", desk.wallpaper({ src = "/w/furina.mp4" }))
+    local v, vd = make("wallpaper", desk.wallpaper({ src = "/w/furina.mp4", host = "mpvpaper" }))
     T.eq(v.namespace, "mpvpaper")
     T.ok(v.spec.shared_namespace)
     local vs = vd.spawn(v)
     T.contains(vs, "mpvpaper --layer background --mpv-options")
     T.not_contains(vs, "video-margin-ratio")
+    T.eq(vd.hide(v), nil, "mpvpaper: hide by stopping")
+    local m = make("wallpaper", desk.wallpaper({ src = "/w/furina.mp4", host = "media" }), { pid = 5 })
+    T.eq(m.namespace, "hyprdesk:wallpaper@eDP-1")
+    T.contains(vd.spawn(m), " --layer background --namespace hyprdesk:wallpaper@eDP-1 --box 0,0,1920,1080 --fit cover")
+    T.contains(vd.spawn(m), " --opaque -- /w/furina.mp4")
+    T.eq(vd.hide(m), "kill -s RTMIN 5")
+    T.eq(vd.pause(m), "kill -s USR1 5")
+    T.eq(d.hide(inst), nil, "awww: hide by stopping")
+end)
+
+T.test("image through hyprdesk-media: exact box, no --opaque; a GIF is not static", function()
+    local inst, d = make("pic", desk.image({ src = "/p/a.png", host = "media", box = { x = 10, y = 20, w = 300, h = 200 } }), { pid = 8 })
+    T.ok(inst.spec.static)
+    T.eq(inst.namespace, "hyprdesk:pic@eDP-1")
+    T.eq(d.spawn(inst), "setsid -f /opt/hd/bin/hyprdesk-run --hash " .. inst.hash .. " pic@eDP-1 --"
+        .. " /opt/hd/bin/hyprdesk-media --output eDP-1 --layer bottom --namespace hyprdesk:pic@eDP-1"
+        .. " --box 10,20,300,200 --fit cover --hwdec no --ipc " .. state.sockfile("pic@eDP-1") .. " -- /p/a.png")
+    T.eq(d.hide(inst), "kill -s RTMIN 8")
+    T.eq(d.ready(inst), nil)
+    local gif = make("anim", desk.image({ src = "/p/a.gif", host = "media", box = { x = 0, y = 0, w = 1, h = 1 } }), { pid = 9 })
+    T.ok(not gif.spec.static)
+    T.eq(d.pause(gif), "kill -s USR1 9")
+end)
+
+T.test("glass: kitty underlay at run time, blur by layer rule; media fill", function()
+    local inst, d = make("m", desk.term({ cmd = { "cmatrix" }, box = { x = 0, y = 0, w = 100, h = 100 },
+        glass = { tint = "#0e0819", alpha = 0.3 } }), { pid = 42 })
+    T.eq(inst.spec.glass, { tint = "#0E0819", alpha = 0.3 })
+    local plain = make("p", desk.term({ cmd = { "cmatrix" }, box = { x = 0, y = 0, w = 100, h = 100 } }))
+    T.eq(inst.spec.profile.id, plain.spec.profile.id, "glass and plain panels share one kitty")
+    T.ok(inst.hash ~= plain.hash, "glass is in the restart key")
+    local r = d.ready(inst)
+    local sock = "unix:" .. state.path("kitty-" .. inst.spec.profile.id .. ".sock")
+    T.contains(r, "( kitten @ --to " .. sock .. " set-colors --match pid:42 'background=#0E0819' && kitten @ --to "
+        .. sock .. " set-background-opacity --match pid:42 0.3 ) &")
+    T.contains(r, "transparent_background_colors=$c0@0.3")
+    T.contains(d.ready(plain and make("q", desk.term({ cmd = { "x" }, box = { x = 0, y = 0, w = 1, h = 1 } }), { pid = 1 })), "$c0@0\"")
+    local v, vd = make("v", desk.video({ src = "/v.mp4", host = "media", fit = "contain", box = { x = 0, y = 0, w = 10, h = 10 }, glass = true }))
+    T.contains(vd.spawn(v), " --fill '#000000:0.25' ")
+    T.not_contains(vd.spawn(v), "--opaque")
+    local function err(el)
+        return config.normalize({ elements = { x = el } }).errors[1] or ""
+    end
+    T.contains(err(desk.video({ src = "/v", host = "media", box = { x = 0, y = 0, w = 1, h = 1 }, glass = true })), "fit = \"cover\" fills its box")
+    T.contains(err(desk.video({ src = "/v", host = "mpvpaper", fit = "contain", box = { x = 0, y = 0, w = 1, h = 1 }, glass = true })), "glass needs host = \"media\"")
+    T.contains(err(desk.term({ cmd = "x", box = { x = 0, y = 0, w = 1, h = 1 }, glass = { alpha = 2 } })), "glass.alpha must be")
+    T.contains(err(desk.term({ cmd = "x", box = { x = 0, y = 0, w = 1, h = 1 }, glass = { tint = "violet" } })), "glass.tint must be")
 end)

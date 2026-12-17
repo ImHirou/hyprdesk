@@ -12,6 +12,8 @@ local M = {}
 -- (a blinking cursor would wake kitty twice a second), remote control over a socket only.
 -- Panels are decoration, not terminals: no mouse selection or copying, an arrow pointer,
 -- no scrollback. (kitty cannot let clicks pass through; on an empty desktop that is fine.)
+-- dynamic_background_opacity: glass panels set their underlay at run time, so they share
+-- the kitty process with plain panels (SPEC §9.1).
 M.BASE = {
     allow_remote_control = "socket-only",
     background_opacity = "0",
@@ -20,6 +22,7 @@ M.BASE = {
     cursor_blink_interval = "0",
     cursor_trail = "0",
     default_pointer_shape = "arrow",
+    dynamic_background_opacity = "yes",
     scrollback_lines = "0",
     window_padding_width = "0",
 }
@@ -118,18 +121,34 @@ function M.visibility(inst, p, action)
     return rc(p, { "resize-os-window", "--match", "pid:" .. inst.pid, "--action=" .. action })
 end
 
----Make the panel's color0 background transparent: programs like cmatrix paint every cell
----with color 0 ("black"), which background_opacity alone leaves opaque. Runs in the
----background; the theme's color0 is read from kitty itself.
+---Glass underlay of one panel: background opacity (and color) at run time.
 ---@param inst hyprdesk.Instance
 ---@param p hyprdesk.KittyProfile
+---@param glass {tint: string|nil, alpha: number}
 ---@return string
-function M.transparent_black(inst, p)
+function M.glass(inst, p, glass)
+    local match = "pid:" .. inst.pid
+    local cmd = rc(p, { "set-background-opacity", "--match", match, ("%g"):format(glass.alpha) })
+    if glass.tint then
+        cmd = rc(p, { "set-colors", "--match", match, "background=" .. glass.tint }) .. " && " .. cmd
+    end
+    return "( " .. cmd .. " ) &"
+end
+
+---Make the panel's color0 background transparent: programs like cmatrix paint every cell
+---with color 0 ("black"), which background_opacity alone leaves opaque. Runs in the
+---background; the theme's color0 is read from kitty itself. With glass, color0 cells get
+---the underlay's opacity instead.
+---@param inst hyprdesk.Instance
+---@param p hyprdesk.KittyProfile
+---@param alpha? number
+---@return string
+function M.transparent_black(inst, p, alpha)
     local to = proc.quote("unix:" .. M.socket(p))
     local match = "pid:" .. inst.pid
     return "( c0=$(kitten @ --to " .. to .. " get-colors --match " .. match .. " | awk '$1 == \"color0\" {print $2}')"
         .. " && [ -n \"$c0\" ] && kitten @ --to " .. to .. " set-colors --match " .. match
-        .. " \"transparent_background_colors=$c0@0\" ) &"
+        .. " \"transparent_background_colors=$c0@" .. ("%g"):format(alpha or 0) .. "\" ) &"
 end
 
 ---Move/resize a panel in place (the program keeps running).

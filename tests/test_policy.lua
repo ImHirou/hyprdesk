@@ -12,7 +12,7 @@ local function inst(element, tags, box)
     return {
         id = element .. "@eDP-1", element = element,
         box = box or { x = 0, y = 0, w = 100, h = 100 },
-        spec = { tags = t, enabled = true, rules = true },
+        spec = { tags = t, enabled = true, rules = true, kind = element:match("^wallpaper") and "wallpaper" or "term" },
     }
 end
 
@@ -51,6 +51,7 @@ T.test("targets: id, @tag, wallpaper, list, function", function()
     T.eq(p:decide(c, inst("matrix"), "auto", 0), "run")
     local q = new({ { when = "window_focused", pause = "wallpaper" } })
     T.eq(q:decide(c, inst("wallpaper"), "auto", 0), "pause")
+    T.eq(q:decide(c, inst("wallpaper.night"), "auto", 0), "pause", "\"wallpaper\" covers the wallpapers of scenes")
     T.eq(q:decide(c, inst("clip"), "auto", 0), "run")
     local f = new({ { when = "window_focused", stop = function(i) return i.element:sub(1, 1) == "b" end } })
     T.eq(f:decide(c, inst("bonsai"), "auto", 0), "stop")

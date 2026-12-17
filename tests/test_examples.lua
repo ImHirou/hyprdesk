@@ -5,7 +5,7 @@ local F = require("fake_hl")
 
 local root = (arg and arg[0] or ""):match("^(.*)/tests/run%.lua$") or "."
 
-for _, name in ipairs({ "minimal", "desk", "dev-scene" }) do
+for _, name in ipairs({ "minimal", "desk", "dev-scene", "scenes" }) do
     T.test("examples/" .. name .. ".lua loads cleanly", function()
         local fake = F.install()
         local r = dofile(root .. "/examples/" .. name .. ".lua")

@@ -7,7 +7,7 @@ local F = {}
 
 local state = require("hyprdesk.state")
 
----@param opts? {monitors?: table[], windows?: table[]}
+---@param opts? {monitors?: table[], windows?: table[], daytime?: integer}
 function F.install(opts)
     opts = opts or {}
     -- the engine of the previous test would save its state into this test's directory
@@ -36,7 +36,9 @@ function F.install(opts)
         pidfiles = {},
         next_pid = 1000,
         fail_spawn = {},
+        slow = {},      -- instance id → the layer opens only on fake.open_layer_of(id)
         log = {},
+        day0 = opts.daytime or 43200, -- local time at fake.now = 100000
     }
 
     local function layer_list()
@@ -120,6 +122,15 @@ function F.install(opts)
     state.on_battery = function()
         return fake.on_battery == true
     end
+    state.daytime = function()
+        return (fake.day0 + (fake.now - 100000) // 1000) % 86400
+    end
+
+    ---Switch the active workspace of the first monitor (as Hyprland would) and send the event.
+    function fake.workspace(id)
+        fake.monitors[1].active_workspace = { id = id, has_fullscreen = false }
+        fake.emit("workspace.active", { id = id })
+    end
 
     function fake.emit(ev, ...)
         for _, s in ipairs(fake.subs) do
@@ -179,7 +190,7 @@ function F.install(opts)
     end
 
     local function spawn(line)
-        local hash, id = line:match("hyprdesk%-run %-%-hash (%S+) [^\n]-([%w_%-]+@[%w_%-]+) %-%-")
+        local hash, id = line:match("hyprdesk%-run %-%-hash (%S+) [^\n]-([%w_%.%-]+@[%w_%-]+) %-%-")
         if not id or fake.fail_spawn[id] then
             return
         end
@@ -192,6 +203,10 @@ function F.install(opts)
             local r = tonumber(line:match("%-%-margin%-right=(%d+)"))
             local b = tonumber(line:match("%-%-margin%-bottom=(%d+)"))
             box = { x = l, y = t, w = W - l - r, h = H - t - b }
+        elseif line:find("hyprdesk-media", 1, true) then
+            ns = line:match("%-%-namespace (%S+)")
+            local x, y, w, h = line:match("%-%-box (%d+),(%d+),(%d+),(%d+)")
+            box = { x = tonumber(x), y = tonumber(y), w = tonumber(w), h = tonumber(h) }
         elseif line:find("mpvpaper", 1, true) then
             ns = "mpvpaper"
         elseif line:find("awww-daemon", 1, true) then
@@ -205,7 +220,17 @@ function F.install(opts)
         end
         fake.procs[pid] = p
         fake.pidfiles[id] = pid
-        open_layer(p)
+        if not fake.slow[id] then
+            open_layer(p)
+        end
+    end
+
+    ---Open the layer of a process started while fake.slow[id] was set.
+    function fake.open_layer_of(id)
+        local _, p = fake.proc_of(id)
+        if p and not p.layer then
+            open_layer(p)
+        end
     end
 
     ---Run queued scripts the way sh would (line by line).
@@ -241,6 +266,22 @@ function F.install(opts)
                             elseif sig == "KILL" then
                                 fake.kill(pid)
                             end
+                        end
+                    end
+                    -- hyprdesk-media: signals to the PID (pause/resume/hide/show)
+                    local msig, mpid = line:match("^kill %-s (%S+) (%d+)$")
+                    local mp = mpid and fake.procs[tonumber(mpid)]
+                    if mp then
+                        fake.log[#fake.log + 1] = "signal " .. msig .. " " .. mp.id
+                        if msig == "USR1" then
+                            mp.media_paused = true
+                        elseif msig == "USR2" then
+                            mp.media_paused = false
+                        elseif msig == "RTMIN" then
+                            mp.media_paused = true
+                            close_layer(mp)
+                        elseif msig == "RTMIN+1" and not mp.layer then
+                            open_layer(mp)
                         end
                     end
                     local pid, action = line:match("%-%-match pid:(%d+) %-%-action=(%S+)")

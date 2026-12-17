@@ -11,6 +11,10 @@ local M = {}
 ---@field elements table<string, table>  id → normalized spec (spec.kind, spec.id, spec.seq)
 ---@field order string[]                 ids in declaration order
 ---@field rules table[]
+---@field scenes table<string, {ids: string[], wallpaper: string|false|nil}>|nil  nil → one scene with everything
+---@field default_scene any
+---@field scene_rules any
+---@field failed table<string, boolean>  element ids that did not validate (already reported)
 ---@field kitty {config: string}
 ---@field palette string|table
 ---@field debug boolean
@@ -54,7 +58,36 @@ local COMMON = {
     restart = { "on-failure", "always", "never" },
 }
 
-local LATER = { glass = "v0.2", card = "v0.3", interactive = "v0.2" }
+local LATER = { card = "v0.3" }
+
+---`glass = true | { tint = "#RRGGBB", alpha = 0.25 }` → { tint?, alpha } or false (SPEC §9.1).
+---@param g any
+---@return {tint: string|nil, alpha: number}|false
+function M.glass(g)
+    if g == nil or g == false then
+        return false
+    end
+    if g == true then
+        return { alpha = 0.25 }
+    end
+    if type(g) ~= "table" then
+        error("glass must be true or { tint = \"#RRGGBB\", alpha = 0.25 }", 0)
+    end
+    for k in pairs(g) do
+        if k ~= "tint" and k ~= "alpha" then
+            error("glass: unknown field " .. tostring(k), 0)
+        end
+    end
+    local alpha = g.alpha == nil and 0.25 or g.alpha
+    if type(alpha) ~= "number" or alpha < 0 or alpha > 1 then
+        error("glass.alpha must be a number 0–1", 0)
+    end
+    local tint = g.tint
+    if tint ~= nil and (type(tint) ~= "string" or not tint:match("^#%x%x%x%x%x%x$")) then
+        error("glass.tint must be a color \"#RRGGBB\"", 0)
+    end
+    return { tint = tint and tint:upper() or nil, alpha = alpha }
+end
 
 local function copy(t)
     local c = {}
@@ -118,7 +151,16 @@ local function normalize_common(spec, id, cfg)
     if spec.enabled == nil then
         spec.enabled = true
     end
+    if spec.prestart == nil then
+        -- a frozen wallpaper beats an empty background behind translucent windows
+        spec.prestart = spec.kind == "wallpaper"
+    end
     spec.prestart = spec.prestart and true or false
+    spec.glass = M.glass(spec.glass)
+    if spec.glass and spec.kind == "wallpaper" then
+        cfg.warnings[#cfg.warnings + 1] = ("%s: glass has no effect on a wallpaper"):format(id)
+        spec.glass = false
+    end
     if spec.z ~= nil and math.type(spec.z) ~= "integer" then
         error("z must be an integer", 0)
     end
@@ -129,13 +171,81 @@ local function normalize_common(spec, id, cfg)
     end
 end
 
+---Structure of `scenes`: member ids and wallpapers. Names, rules and the default scene are
+---checked by scenes.lua. A scene's own wallpaper becomes the element "wallpaper.<scene>".
+---@param opts table
+---@param cfg hyprdesk.Config
+---@param found {id: string, e: table}[]
+---@param walls table<table, string>
+function M.scenes(opts, cfg, found, walls)
+    cfg.default_scene, cfg.scene_rules = opts.default_scene, opts.scene_rules
+    if opts.scenes == nil then
+        return
+    end
+    if type(opts.scenes) ~= "table" then
+        cfg.errors[#cfg.errors + 1] = "scenes must be a table { name = { \"id\", … }, … }"
+        return
+    end
+    cfg.scenes = {}
+    local names = {}
+    for name in pairs(opts.scenes) do
+        names[#names + 1] = name
+    end
+    table.sort(names, function(a, b)
+        return tostring(a) < tostring(b)
+    end)
+    for _, name in ipairs(names) do
+        local s = opts.scenes[name]
+        local what = "scene " .. tostring(name)
+        if type(name) ~= "string" or not name:match("^[a-z0-9_%-]+$") then
+            cfg.errors[#cfg.errors + 1] = what .. ": use lowercase letters, digits, _ and - in scene names"
+        elseif name == "auto" then
+            cfg.errors[#cfg.errors + 1] = "scene name \"auto\" is reserved (desk.scene(\"auto\") returns to automatic choice)"
+        elseif type(s) ~= "table" then
+            cfg.errors[#cfg.errors + 1] = what .. ": expected a list of element ids { \"clip\", \"matrix\", … }"
+        else
+            local sc = { ids = {} }
+            local n = #s
+            for k, v in pairs(s) do
+                if math.type(k) == "integer" and k >= 1 and k <= n then
+                    if type(v) ~= "string" then
+                        cfg.errors[#cfg.errors + 1] = ("%s: element ids are strings, got %s"):format(what, type(v))
+                    end
+                elseif k == "wallpaper" then
+                    if v == false then
+                        sc.wallpaper = false
+                    elseif type(v) == "table" and v[KIND_KEY] == "wallpaper" then
+                        local wid = walls[v]
+                        if not wid then
+                            wid = "wallpaper." .. name
+                            walls[v] = wid
+                            found[#found + 1] = { id = wid, e = v }
+                        end
+                        sc.wallpaper = wid
+                    else
+                        cfg.errors[#cfg.errors + 1] = what .. ": wallpaper must be desk.wallpaper{ … } or false"
+                    end
+                else
+                    cfg.warnings[#cfg.warnings + 1] = ("%s: unknown field %s"):format(what, tostring(k))
+                end
+            end
+            for _, v in ipairs(s) do
+                if type(v) == "string" then
+                    sc.ids[#sc.ids + 1] = v
+                end
+            end
+            cfg.scenes[name] = sc
+        end
+    end
+end
+
 ---@param opts any
 ---@return hyprdesk.Config
 function M.normalize(opts)
     ---@type hyprdesk.Config
     local cfg = {
         elements = {}, order = {}, rules = {}, kitty = { config = "user" }, palette = "kitty",
-        debug = false, errors = {}, warnings = {},
+        debug = false, errors = {}, warnings = {}, failed = {},
     }
     if type(opts) ~= "table" then
         cfg.errors[1] = "setup() expects a table"
@@ -144,11 +254,6 @@ function M.normalize(opts)
     for k in pairs(opts) do
         if not TOP_KEYS[k] then
             cfg.warnings[#cfg.warnings + 1] = ("unknown option %s"):format(tostring(k))
-        end
-    end
-    for _, k in ipairs({ "scenes", "default_scene", "scene_rules" }) do
-        if opts[k] ~= nil then
-            cfg.warnings[#cfg.warnings + 1] = k .. ": scenes arrive in v0.2; all elements form one scene for now"
         end
     end
     if opts.monitor ~= nil and type(opts.monitor) ~= "string" then
@@ -197,14 +302,18 @@ function M.normalize(opts)
             found[#found + 1] = { id = id, e = e }
         end
     end
+    -- wallpaper table → element id; a table used by several scenes is one element
+    local walls = {}
     if opts.wallpaper ~= nil then
         local w = opts.wallpaper
         if type(w) ~= "table" or w[KIND_KEY] ~= "wallpaper" then
             cfg.errors[#cfg.errors + 1] = "wallpaper: build it with desk.wallpaper{ src = … }"
         else
             found[#found + 1] = { id = "wallpaper", e = w }
+            walls[w] = "wallpaper"
         end
     end
+    M.scenes(opts, cfg, found, walls)
     table.sort(found, function(a, b)
         return (a.e[SEQ_KEY] or 0) < (b.e[SEQ_KEY] or 0)
     end)
@@ -228,6 +337,7 @@ function M.normalize(opts)
             cfg.elements[f.id] = spec
             cfg.order[#cfg.order + 1] = f.id
         else
+            cfg.failed[f.id] = true
             cfg.errors[#cfg.errors + 1] = ("element %s: %s"):format(f.id, tostring(err))
         end
     end

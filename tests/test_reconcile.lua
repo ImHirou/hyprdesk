@@ -328,6 +328,9 @@ T.test("orphans: elements gone from the config are stopped", function()
     T.contains(fake.all_execs(), "kill -TERM -- -" .. pid)
     T.eq(fake.procs[pid], nil)
     T.eq(st("clock"), nil)
+    local state = require("hyprdesk.state")
+    T.contains(fake.all_execs(), "rm -f " .. state.path("clock@eDP-1.pid") .. " " .. state.path("clock@eDP-1.sock")
+        .. " " .. state.path("clock@eDP-1.token") .. " " .. state.path("clock@eDP-1.pause"), "its files go too")
 end)
 
 T.test("a layer that never appears counts as a crash", function()
@@ -348,7 +351,7 @@ end)
 T.test("video through mpvpaper: shared namespace, IPC pause, crash by liveness", function()
     local d = desk()
     local fake = start({
-        elements = { clip = d.video({ src = "/v/clip.mp4", box = d.region.left({ padding = { "10%", 0, "10%", "10%" } }) }) },
+        elements = { clip = d.video({ src = "/v/clip.mp4", host = "mpvpaper", box = d.region.left({ padding = { "10%", 0, "10%", "10%" } }) }) },
         rules = { { when = "window_focused", pause = "all" } },
         bin = "/opt/hd/bin",
     })
@@ -421,4 +424,22 @@ T.test("battery rule polls power", function()
     fake.settle(31000)
     T.eq(st("matrix").state, "stopped")
     T.eq(st("clock").state, "running")
+end)
+
+T.test("glass: the layer rule blurs under the element", function()
+    local d = desk()
+    local fake = start({
+        elements = {
+            g = d.term({ cmd = { "cmatrix" }, box = { x = 0, y = 0, w = 300, h = 200 }, glass = { alpha = 0.3 } }),
+            p = d.term({ cmd = { "cbonsai" }, box = { x = 400, y = 0, w = 300, h = 200 }, animation = "none" }),
+        },
+        bin = "/b",
+    })
+    local by = {}
+    for _, r in ipairs(fake.layer_rules) do
+        by[r.match.namespace] = r
+    end
+    T.eq(by["hyprdesk:g@eDP-1"], { match = { namespace = "hyprdesk:g@eDP-1" }, animation = "fade", blur = true, ignore_alpha = 0.24 })
+    T.eq(by["hyprdesk:p@eDP-1"], { match = { namespace = "hyprdesk:p@eDP-1" }, no_anim = true })
+    T.contains(fake.all_execs(), "set-background-opacity --match pid:" .. st("g").pid .. " 0.3")
 end)

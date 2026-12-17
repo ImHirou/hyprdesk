@@ -56,14 +56,14 @@ end)
 
 T.test("later features warn, unknown options warn", function()
     local cfg = config.normalize({
-        elements = { a = desk.term({ cmd = "a", box = BOX, glass = true }) },
+        elements = { a = desk.term({ cmd = "a", box = BOX, card = { radius = 16 } }) },
         scenes = { day = { "a" } },
         colour = "red",
     })
     T.eq(cfg.errors, {})
     local w = table.concat(cfg.warnings, "\n")
-    T.contains(w, "glass arrives in v0.2")
-    T.contains(w, "scenes arrive in v0.2")
+    T.contains(w, "card arrives in v0.3")
+    T.not_contains(w, "scene")
     T.contains(w, "unknown option colour")
 end)
 

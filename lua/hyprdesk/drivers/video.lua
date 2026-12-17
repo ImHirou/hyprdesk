@@ -60,13 +60,16 @@ function M.validate_media(spec)
             end
         end
     end
-    if spec.glass and spec.fit == "cover" and spec.kind == "video" then
+    if spec.glass and spec.fit == "cover" and spec.kind == "video" and not spec.card then
         error("glass: a video with fit = \"cover\" fills its box, nothing would show the glass; use fit = \"contain\"", 0)
     end
     if mpvpaper then
         no_space(spec.hwdec, "hwdec")
         if spec.glass then
             error("glass needs host = \"media\"", 0)
+        end
+        if spec.card then
+            error("card needs host = \"media\"", 0)
         end
         if spec.interactive then
             error("interactive needs host = \"media\"", 0)

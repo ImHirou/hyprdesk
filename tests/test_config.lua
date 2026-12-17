@@ -54,17 +54,48 @@ T.test("bad ids, raw tables, reserved names, wallpaper misplaced", function()
     T.contains(cfg.errors[4], "element wp: the wallpaper goes into")
 end)
 
-T.test("later features warn, unknown options warn", function()
+T.test("cards and palettes validate; unknown options warn", function()
     local cfg = config.normalize({
         elements = { a = desk.term({ cmd = "a", box = BOX, card = { radius = 16 } }) },
+        wallpaper = desk.wallpaper({ src = "/w.png", card = true }),
         scenes = { day = { "a" } },
         colour = "red",
     })
     T.eq(cfg.errors, {})
+    T.eq(cfg.elements.a.card, { radius = 16, border = { 1, "accent" }, shadow = false })
+    T.eq(cfg.elements.wallpaper.card, false)
     local w = table.concat(cfg.warnings, "\n")
-    T.contains(w, "card arrives in v0.3")
+    T.contains(w, "wallpaper: card has no effect")
     T.not_contains(w, "scene")
     T.contains(w, "unknown option colour")
+    T.eq(cfg.palette, { source = "kitty", apply = false })
+
+    local function err(el, opts)
+        opts = opts or {}
+        opts.elements = { x = el }
+        return config.normalize(opts).errors[1] or ""
+    end
+    local function term(card)
+        return desk.term({ cmd = "a", box = BOX, card = card })
+    end
+    T.contains(err(term({ radius = -1 })), "card.radius must be a number")
+    T.contains(err(term({ rounded = 1 })), "card: unknown field rounded")
+    T.contains(err(term({ border = { 1, "violet" } })), "card.border color must be")
+    T.contains(err(term({ alpha = 3 })), "card.alpha must be")
+    T.contains(err(term(5)), "card must be true or")
+    local c = config.normalize({ elements = { x = term({ border = 2, shadow = 24, fill = "#0e0819", alpha = 0.5 }) } }).elements.x.card
+    T.eq(c, { radius = 12, border = { 2, "accent" }, shadow = { 24, "#00000080" }, fill = "#0E0819", alpha = 0.5 })
+    T.eq(config.normalize({ elements = { x = term({ border = false }) } }).elements.x.card.border, false)
+    T.contains(err(desk.video({ src = "/v.mp4", host = "mpvpaper", box = BOX, card = true })), "card needs host = \"media\"")
+
+    T.eq(config.normalize({ palette = "wallust" }).palette.source, "wallust")
+    T.eq(config.normalize({ palette = { wallust = "/w.conf" } }).palette, { source = "wallust", file = "/w.conf", apply = true })
+    T.eq(config.normalize({ palette = { accent = "#a855f7", color0 = "#1A0F2E" } }).palette,
+        { source = "table", apply = true, colors = { accent = "#A855F7", color0 = "#1A0F2E" } })
+    T.contains(err(term(nil), { palette = "pywal" }), "palette must be")
+    T.contains(err(term(nil), { palette = { accent = "violet" } }), "palette.accent must be a color")
+    T.contains(err(term(nil), { palette = { pink = "#ffffff" } }), "palette: unknown color pink")
+    T.contains(err(term(nil), { palette = { wallust = "/a", accent = "#ffffff" } }), "takes no other fields")
 end)
 
 T.test("constructors copy the table", function()

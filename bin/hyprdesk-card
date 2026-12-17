@@ -1,0 +1,18 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Runs hyprdesk-card built in this repository (media/build, see media/meson.build), else
+# the one installed in $PATH. exec keeps the PID that hyprdesk-run wrote.
+here=$(dirname "$(readlink -f "$0")")
+built=$here/../media/build/hyprdesk-card
+if [ -x "$built" ]; then
+    exec "$built" "$@"
+fi
+# skip this wrapper when bin/ itself is in $PATH
+IFS=:
+for d in $PATH; do
+    [ -n "$d" ] && [ -x "$d/hyprdesk-card" ] || continue
+    [ "$(readlink -f "$d/hyprdesk-card")" = "$(readlink -f "$0")" ] && continue
+    exec "$d/hyprdesk-card" "$@"
+done
+echo "hyprdesk-card is not built: meson setup media/build media && meson compile -C media/build" >&2
+exit 127

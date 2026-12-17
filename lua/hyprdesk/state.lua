@@ -128,6 +128,9 @@ end
 ---Is `pid` alive and started by hyprdesk-run for instance `id`? Checks the HYPRDESK_INSTANCE
 ---mark in its environment, so a reused PID never matches. With `starttime`, also requires
 ---the same start time.
+---A program with file capabilities (btop: cap_perfmon) is not dumpable: its environ belongs
+---to root and cannot be read. Then the pid file decides: hyprdesk-run wrote the PID with
+---its start time there, and the same PID with the same start time is that very process.
 ---@param id string
 ---@param pid integer|nil
 ---@param starttime? integer
@@ -144,10 +147,17 @@ function M.probe(id, pid, starttime)
         return nil
     end
     local env = M.proc_env(pid)
-    if not env or env.HYPRDESK_INSTANCE ~= id then
-        return nil
+    if env then
+        if env.HYPRDESK_INSTANCE ~= id then
+            return nil
+        end
+        return { pid = pid, starttime = st.starttime, state = st.state, hash = env.HYPRDESK_HASH }
     end
-    return { pid = pid, starttime = st.starttime, state = st.state, hash = env.HYPRDESK_HASH }
+    local rec = M.read_pidfile(id)
+    if rec and rec.pid == pid and rec.starttime == st.starttime then
+        return { pid = pid, starttime = st.starttime, state = st.state, hash = rec.hash }
+    end
+    return nil
 end
 
 ---Cheap liveness check for a process we already verified once: same PID and start time.
@@ -159,11 +169,24 @@ function M.alive(pid, starttime)
     return st ~= nil and st.state ~= "Z" and st.state ~= "X" and st.starttime == starttime
 end
 
+---Record of a pid file: "<pid> <starttime> <hash>" (written by hyprdesk-run; before v0.3
+---only "<pid>").
+---@param id string
+---@return {pid: integer, starttime: integer|nil, hash: string|nil}|nil
+function M.read_pidfile(id)
+    local s = M.read_file(M.pidfile(id))
+    local pid, st, hash = (s or ""):match("^%s*(%d+)[ \t]*(%d*)[ \t]*(%S*)")
+    if not pid then
+        return nil
+    end
+    return { pid = tonumber(pid) --[[@as integer]], starttime = tonumber(st), hash = hash ~= "" and hash or nil }
+end
+
 ---@param id string
 ---@return integer|nil
 function M.read_pid(id)
-    local s = M.read_file(M.pidfile(id))
-    return s and tonumber(s:match("%d+"))
+    local r = M.read_pidfile(id)
+    return r and r.pid
 end
 
 ---On battery: a Mains supply exists and is offline. The .../online files are listed in

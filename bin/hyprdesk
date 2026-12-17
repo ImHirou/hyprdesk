@@ -13,6 +13,8 @@ usage: hyprdesk <command> [args]
                      target: all (default), <id>, @tag, wallpaper, or a comma list
   scene [name|auto]  show the active scene, choose one by hand, or go back to automatic
   flag <name> on|off set a flag for rules ("flag:<name>"), e.g. idle, locked
+  palette [reload]   which palette and whether its colors are known; reload: read the
+                     colors again (e.g. after `wallust run`) and apply them
   status             elements, states, rules, flags
   log [-f]           last lines of the log (-f: follow)
   prepare <file|url> [--box WxH | --element <id>] [--fps 30] [--codec h264|hevc]
@@ -46,6 +48,14 @@ lua_cli() {
     esac
 }
 
+# field 22 of /proc/<pid>/stat (the name in parentheses may hold spaces)
+starttime() {
+    s=$(cat "/proc/$1/stat" 2>/dev/null) || return 1
+    # shellcheck disable=SC2086
+    set -- ${s##*) }
+    echo "${20}"
+}
+
 kill_all() {
     # first let the plugin stop its elements (otherwise it would restart them)
     hyprctl eval 'pcall(function() require("hyprdesk").shutdown() end)' >/dev/null 2>&1
@@ -54,9 +64,17 @@ kill_all() {
     for f in "$dir"/*.pid; do
         [ -e "$f" ] || continue
         inst=$(basename "$f" .pid)
-        pid=$(cat "$f" 2>/dev/null)
+        pid= st=
+        read -r pid st _ <"$f" 2>/dev/null
         case $pid in ''|*[!0-9]*) rm -f "$f"; continue ;; esac
+        mine=
         if tr '\0' '\n' <"/proc/$pid/environ" 2>/dev/null | grep -qx "HYPRDESK_INSTANCE=$inst"; then
+            mine=1
+        elif [ -n "$st" ] && [ -e "/proc/$pid/environ" ] && [ ! -r "/proc/$pid/environ" ]; then
+            # environ closed (file capabilities, e.g. btop): the start time from the pid file decides
+            [ "$(starttime "$pid")" = "$st" ] && mine=1
+        fi
+        if [ -n "$mine" ]; then
             kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null
             kill -CONT -- "-$pid" 2>/dev/null
             n=$((n + 1))
@@ -214,6 +232,11 @@ case $cmd in
         ;;
     status)
         lua_cli status
+        ;;
+    palette)
+        [ $# -le 1 ] || die "usage: hyprdesk palette [reload]"
+        [ $# -eq 1 ] && check_word "$1"
+        lua_cli palette "${1-}"
         ;;
     log)
         [ -e "$log" ] || die "no log yet ($log)"

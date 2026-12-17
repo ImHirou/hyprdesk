@@ -1,0 +1,8 @@
+-- WS 7 · text art
+film = desk.ascii({ src = "https://youtube.com/watch?v=…" }), -- live
+spin = desk.ascii({ src = "spin.gif" }),  -- a GIF plays as text
+logo = desk.ascii({
+    src = "hyprland-logo.png",
+    symbols = "braille",   -- "ascii" (default) | "block"
+    colors = "palette",    -- "full" | "256" | "none"
+}),

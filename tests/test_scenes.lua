@@ -225,6 +225,25 @@ T.test("manual scene: at once, survives a config reload, \"auto\" gives the choi
     T.contains(desk().cli("scene", "nope"), "error: no scene nope (scenes: day, work)")
 end)
 
+T.test("config reload while a kitty element is hidden: adopted hidden, back with its scene", function()
+    local fake = start(opts())
+    fake.workspace(4) -- scene "work": matrix is hidden (kitty unmaps its surface)
+    fake.settle(500)
+    T.eq(st("matrix").state, "hidden")
+    local pid = st("matrix").pid
+    T.eq(fake.layer_of("hyprdesk:matrix@eDP-1"), nil, "unmapped")
+    local n = #fake.execs
+    desk().setup(opts()) -- the unmapped surface is still in get_layers()
+    fake.settle(500)
+    T.eq(st("matrix").state, "hidden")
+    T.ok(not since(fake, n):find("action=hide", 1, true), "no second hide: it could overtake the next show")
+    fake.workspace(1)
+    fake.settle(800)
+    T.eq(st("matrix").state, "running")
+    T.eq(st("matrix").pid, pid, "the same process")
+    T.ok(fake.layer_of("hyprdesk:matrix@eDP-1") ~= nil, "shown again")
+end)
+
 T.test("a scene by time switches right after the minute boundary", function()
     local fake = F.install({ daytime = 21 * 3600 + 59 * 60 + 30 }) -- 21:59:30
     start(opts({ scene_rules = { { when = { time = "22:00-07:00" }, scene = "work" } } }), fake)

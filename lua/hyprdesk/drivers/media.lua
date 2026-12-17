@@ -6,6 +6,7 @@
 local proc = require("hyprdesk.proc")
 local state = require("hyprdesk.state")
 local drivers = require("hyprdesk.drivers")
+local card = require("hyprdesk.card")
 
 local M = {}
 
@@ -80,7 +81,10 @@ function M.argv(inst, o)
             argv[#argv + 1] = tostring(a)
         end
     end
-    if spec.glass then
+    if inst.card then
+        -- rounded card around the picture (SPEC §9.2); its fill is the glass underlay
+        add("--card", table.unpack(card.args(inst.card, inst.card_margin or { 0, 0, 0, 0 }, true)))
+    elseif spec.glass then
         -- underlay where the picture leaves the box transparent; blur comes from the layer rule
         add("--fill", ("%s:%g"):format(spec.glass.tint or "#000000", spec.glass.alpha))
     elseif o.opaque then

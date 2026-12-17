@@ -1,0 +1,26 @@
+-- WS 6 · stream: YouTube live, by link
+radio = desk.video({
+    src = "https://youtube.com/watch?v=…",
+    -- yt-dlp: no AV1, height by the box
+    sound = true,
+    interactive = true, -- click: pause
+    card = {
+        radius = 18,
+        border = { 2, "accent" },
+        shadow = 32,
+    },
+}),
+
+-- cava hears the stream, under glass
+bars = desk.term({
+    cmd = desk.preset.cava(),
+    glass = true,
+    card = { radius = 18 },
+}),
+
+-- a window on the workspace?
+-- the stream pauses, cava freezes:
+rules = {
+    { when = "windows_present",
+      pause = "all" },
+},

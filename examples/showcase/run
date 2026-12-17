@@ -1,0 +1,328 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# hyprdesk showcase: five scenes on workspaces 6–10 (showcase.lua), and the README's animations.
+#
+#   run prepare             assets → ~/.cache/hyprdesk/showcase: the Hyprland logo cut out of
+#                           Hyprland's own wall0.png, a spinning GIF of it, wallpapers
+#   run start               stop Quickshell (its command line is kept), load the showcase
+#   run stop                your hyprland.lua again (hyprctl reload config-only), Quickshell back
+#   run tour [SECONDS]      walk the logo through the layouts while WS 8 is open (Ctrl+C ends)
+#   run palette neon|hypr|ember
+#   run record NAME SECONDS record the screen → docs/showcase/NAME.webp (wf-recorder, ffmpeg)
+#   run demo [NAME…]        record the README's animations; switches workspaces, opens a window
+#
+# HYPRDESK_SHOWCASE_WS=6 — the first of the five workspaces. Ctrl+C in start/demo/tour
+# leaves things as they are; `run stop` always brings everything back.
+#
+# Every tour step and palette change calls setup() again; the layer rules of the previous
+# setup stay in Hyprland disabled until the next config reload (`run stop` does one).
+
+set -u
+here=$(dirname "$(readlink -f "$0")")
+root=$(cd "$here/../.." && pwd)
+assets=${XDG_CACHE_HOME:-$HOME/.cache}/hyprdesk/showcase
+rt=${XDG_RUNTIME_DIR:-/tmp}/hyprdesk
+ws=${HYPRDESK_SHOWCASE_WS:-6}
+hd=$root/bin/hyprdesk
+anims=$root/docs/showcase
+qs_file=$rt/showcase-quickshell
+tour_pid=$rt/showcase-tour.pid
+caption=$rt/showcase-caption.txt
+
+die() { echo "showcase: $*" >&2; exit 1; }
+need() { command -v "$1" >/dev/null 2>&1 || die "needs $1${2:+ ($2)}"; }
+say() { echo "showcase: $*"; }
+
+notify() {
+    hyprctl eval "hl.notification.create({ text = [==[$1]==], timeout = ${2:-2500} })" >/dev/null
+}
+
+active_ws() {
+    hyprctl activeworkspace | awk 'NR == 1 { print $2; exit }' # "workspace 8 (8) on monitor …"
+}
+
+workspace() {
+    # focusing the active workspace again may jump back (binds.workspace_back_and_forth)
+    [ "$(active_ws)" = "$1" ] && return 0
+    hyprctl eval "hl.dispatch(hl.dsp.focus({ workspace = $1 }))" >/dev/null
+}
+
+# --- assets ---------------------------------------------------------------------------------
+
+prepare() {
+    need magick ImageMagick
+    wall0=/usr/share/hypr/wall0.png
+    wall1=/usr/share/hypr/wall1.png
+    [ -r "$wall0" ] || die "no $wall0 (it comes with Hyprland)"
+    mkdir -p "$assets"
+    tmp=$(mktemp -d) || exit 1
+    trap 'rm -rf "$tmp"' EXIT
+
+    say "the logo"
+    # the glowing drop in the middle of wall0; its brightness becomes the alpha
+    magick "$wall0" -gravity center -crop 1200x1200+0+0 +repage -type TrueColor PNG24:"$tmp/crop.png"
+    magick "$tmp/crop.png" -colorspace HSB -channel B -separate +channel -level 22%,75% "$tmp/mask.png"
+    magick "$tmp/crop.png" "$tmp/mask.png" -alpha off -compose CopyAlpha -composite -compose over \
+        -trim +repage -bordercolor none -border 20 PNG32:"$assets/logo.png"
+
+    say "a spinning logo (GIF)"
+    magick "$assets/logo.png" -resize 240x288 -background none -gravity center -extent 240x288 "$tmp/l.png"
+    magick "$tmp/l.png" -flop "$tmp/back.png"
+    awk 'BEGIN { for (i = 0; i < 36; i++) { c = cos(i * 10 * 3.14159265 / 180); w = int(240 * (c < 0 ? -c : c) + 0.5);
+                 print i, (w < 4 ? 4 : w), (c < 0 ? "back" : "l") } }' |
+        while read -r i w side; do
+            magick "$tmp/$side.png" -resize "${w}x288!" -background none -gravity center -extent 240x288 \
+                "$tmp/f$(printf %02d "$i").png"
+        done
+    magick -delay 5 -loop 0 -dispose background "$tmp"/f*.png "$assets/spin.gif"
+
+    say "wallpapers"
+    magick "$wall0" -resize 1920x1080^ -gravity center -extent 1920x1080 "$assets/wall-hypr.png"
+    if [ -r "$wall1" ]; then
+        magick "$wall1" -resize 1920x1080^ -gravity center -extent 1920x1080 "$assets/wall-tri.png"
+    else
+        cp "$assets/wall-hypr.png" "$assets/wall-tri.png"
+    fi
+    magick -size 1920x1080 radial-gradient:'#1c1236-#06040b' "$assets/wall-dark.png"
+
+    [ -r "$assets/palette.conf" ] || cp "$here/palettes/neon.conf" "$assets/palette.conf"
+    say "ready: $assets"
+}
+
+# --- Quickshell -------------------------------------------------------------------------------
+
+quote() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
+
+qs_stop() {
+    pids=$(pgrep -x qs; pgrep -x quickshell)
+    [ -n "$pids" ] || return 0
+    [ -e "$qs_file" ] && return 0 # stopped by an earlier start
+    mkdir -p "$rt"
+    : >"$qs_file.tmp"
+    for pid in $pids; do
+        # its command line and directory, to start it again exactly like this
+        line="cd $(quote "$(readlink "/proc/$pid/cwd")") &&"
+        line="$line $(tr '\0' '\n' <"/proc/$pid/cmdline" | while IFS= read -r a; do printf '%s ' "$(quote "$a")"; done)"
+        echo "$line" >>"$qs_file.tmp"
+    done
+    mv "$qs_file.tmp" "$qs_file"
+    say "stopping Quickshell (it comes back with \`run stop\`)"
+    kill $pids 2>/dev/null
+    i=0
+    while [ $i -lt 30 ] && { pgrep -x qs || pgrep -x quickshell; } >/dev/null; do
+        sleep 0.1
+        i=$((i + 1))
+    done
+}
+
+qs_start() {
+    [ -r "$qs_file" ] || return 0
+    while IFS= read -r line; do
+        # through Hyprland, like the autostart: not a child of this terminal
+        hyprctl eval "hl.exec_cmd([==[$line]==])" >/dev/null && say "Quickshell is back"
+    done <"$qs_file"
+    rm -f "$qs_file"
+}
+
+# --- the scene ------------------------------------------------------------------------------
+
+# hyprdesk from this repository, whatever hyprland.lua loads
+prelude="local root = [==[$root]==]
+if not package.path:find(root .. '/lua/', 1, true) then
+    package.path = root .. '/lua/?.lua;' .. root .. '/lua/?/init.lua;' .. package.path
+end
+local show = dofile([==[$here/showcase.lua]==])"
+
+load() { # [tour step]
+    step=${1:-1}
+    # the caption panel redraws when this file changes: no new panel per step
+    mkdir -p "$rt"
+    hyprctl repl "$prelude return show.caption($step)" >"$caption.tmp" && mv -f "$caption.tmp" "$caption"
+    out=$(hyprctl eval "$prelude
+require('hyprdesk').setup(show.build({ assets = [==[$assets]==], workspace = $ws, step = $step, caption = [==[$caption]==] }))")
+    [ "$out" = ok ] || die "setup failed: $out"
+}
+
+start() {
+    need hyprctl
+    [ -r "$assets/logo.png" ] || prepare
+    qs_stop
+    load
+    say "workspaces $ws–$((ws + 4)): stream, ascii, layouts, terminals, style"
+    notify "hyprdesk showcase: workspaces $ws–$((ws + 4))" 4000
+}
+
+stop() {
+    if [ -r "$tour_pid" ]; then
+        kill "$(cat "$tour_pid")" 2>/dev/null
+        rm -f "$tour_pid"
+    fi
+    hyprctl reload config-only >/dev/null
+    sleep 1
+    # your config does not run hyprdesk: nobody stops the showcase's elements
+    if [ "$(hyprctl repl 'return package.loaded.hyprdesk and "yes" or "no"')" != yes ]; then
+        "$hd" kill-all
+    fi
+    rm -f "$caption"
+    qs_start
+    say "your desk is back"
+}
+
+tour() { # [seconds per step]
+    period=${1:-2}
+    echo $$ >"$tour_pid"
+    trap 'rm -f "$tour_pid"; exit 0' INT TERM
+    step=1
+    say "touring layouts on WS $((ws + 2)) (Ctrl+C ends)"
+    while :; do
+        if [ "$(active_ws)" = $((ws + 2)) ]; then
+            step=$((step + 1))
+            load "$step"
+        fi
+        sleep "$period"
+    done
+}
+
+palette() {
+    [ -r "$here/palettes/$1.conf" ] || die "no palette $1 (neon, hypr, ember)"
+    cp "$here/palettes/$1.conf" "$assets/palette.conf"
+    "$hd" palette reload >/dev/null
+}
+
+# --- animations ----------------------------------------------------------------------------------
+
+# Animated WebP: far smaller than GIF, full color, no stale pixels on dark backgrounds.
+anim() { # in.mp4 out.webp [width] [quality] [fps]
+    mkdir -p "$(dirname "$2")"
+    ffmpeg -loglevel error -y -i "$1" -vf "fps=${5:-15},scale=${3:-1280}:-2:flags=lanczos" \
+        -c:v libwebp_anim -lossless 0 -quality "${4:-72}" -compression_level 6 -loop 0 "$2"
+    say "$2: $(du -h "$2" | cut -f1)"
+}
+
+rec_pid=
+rec_start() { # out.mp4 [geometry "x,y WxH"]
+    wf-recorder -y -r 30 -c h264_vaapi -d /dev/dri/renderD128 ${2:+-g "$2"} -f "$1" >/dev/null 2>&1 &
+    rec_pid=$!
+    sleep 0.6 # it needs a moment before the first frame
+}
+
+rec_stop() {
+    kill -INT "$rec_pid" 2>/dev/null
+    wait "$rec_pid" 2>/dev/null
+    rec_pid=
+}
+
+# Sleep while recording, but only on the showcase's workspaces: someone switched to their
+# own windows → stop and throw the recording away (it must show nothing else).
+rec_sleep() { # SECONDS  (sh has no local variables: rs_* are this function's own)
+    rs_i=0
+    rs_n=$(awk "BEGIN { print int($1 * 4) }")
+    while [ "$rs_i" -lt "$rs_n" ]; do
+        sleep 0.25
+        rs_ws=$(active_ws)
+        if [ "$rs_ws" -lt "$ws" ] || [ "$rs_ws" -gt $((ws + 4)) ]; then
+            rec_stop
+            rm -rf "$tmp"
+            [ -n "${win-}" ] && kill "$win" 2>/dev/null
+            die "workspace $rs_ws during the recording: thrown away"
+        fi
+        rs_i=$((rs_i + 1))
+    done
+}
+
+record() { # NAME SECONDS
+    need wf-recorder
+    need ffmpeg
+    tmp=$(mktemp -d) || exit 1
+    rec_start "$tmp/rec.mp4"
+    rec_sleep "$2"
+    rec_stop
+    anim "$tmp/rec.mp4" "$anims/$1.webp"
+    rm -rf "$tmp"
+}
+
+# A floating window for the rules GIF (our own kitty; closed by its PID).
+demo_window() { # x y w h seconds
+    # a window rule lives until the next config reload (`run stop`); one is enough
+    hyprctl eval "if not _G.__hd_showcase_rule then _G.__hd_showcase_rule = hl.window_rule({ match = { class = 'hyprdesk-showcase' }, float = true, move = { $1, $2 }, size = { $3, $4 } }) end" >/dev/null
+    kitty --class hyprdesk-showcase -o background_opacity=0.92 sh -c 'printf "\n  a window over one element:\n  only that element pauses\n"; sleep 60' &
+    win=$!
+    rec_sleep "$5"
+    kill "$win" 2>/dev/null
+    win=
+}
+
+demo() {
+    need wf-recorder
+    back=$(active_ws)
+    names=${*:-hero stream ascii layouts terminals palette rules}
+    trap 'rec_stop; workspace "$back"; exit 1' INT TERM
+    say "warming up: every scene once (the links take a while to open)"
+    for i in 0 1 2 3 4; do
+        workspace $((ws + i))
+        case $i in 0 | 1) sleep 8 ;; *) sleep 3 ;; esac
+    done
+    for n in $names; do
+        tmp=$(mktemp -d) || exit 1
+        width=1280 quality=72 fps=15
+        case $n in
+            hero)
+                workspace "$ws"; sleep 2
+                rec_start "$tmp/rec.mp4"
+                for i in 0 1 2 3 4; do
+                    workspace $((ws + i))
+                    rec_sleep 3
+                done
+                rec_stop ;;
+            stream | terminals)
+                case $n in stream) w=$ws ;; *) w=$((ws + 3)) ;; esac
+                workspace "$w"; sleep 2
+                rec_start "$tmp/rec.mp4"; rec_sleep 7; rec_stop ;;
+            ascii)
+                # the middle of the film at 1:1: scaled down, characters turn into a texture
+                # from its --start again, so every recording shows the same shots
+                workspace $((ws + 1))
+                "$hd" restart film >/dev/null
+                sleep 22 # yt-dlp, then the seek
+                rec_start "$tmp/rec.mp4" "257,104 960x540"; rec_sleep 6; rec_stop
+                width=960 quality=60 fps=12 ;; # thousands of colored characters compress badly
+            layouts)
+                workspace $((ws + 2)); sleep 1
+                "$0" tour 1.6 & t=$!
+                sleep 1
+                rec_start "$tmp/rec.mp4"; rec_sleep 16; rec_stop
+                kill "$t" 2>/dev/null; wait "$t" 2>/dev/null ;;
+            palette)
+                workspace $((ws + 3)); sleep 2
+                rec_start "$tmp/rec.mp4"
+                for p in hypr ember neon; do
+                    rec_sleep 3
+                    palette "$p"
+                done
+                rec_sleep 3
+                rec_stop ;;
+            rules)
+                workspace $((ws + 4)); sleep 2
+                rec_start "$tmp/rec.mp4"
+                rec_sleep 2
+                demo_window 120 140 560 560 5
+                rec_sleep 3
+                rec_stop ;;
+            *) die "unknown GIF $n" ;;
+        esac
+        anim "$tmp/rec.mp4" "$anims/$n.webp" "$width" "$quality" "$fps"
+        rm -rf "$tmp"
+    done
+    workspace "$back"
+}
+
+case ${1-} in
+    prepare) prepare ;;
+    start) start ;;
+    stop) stop ;;
+    tour) shift; tour "$@" ;;
+    palette) [ $# -ge 2 ] || die "palette neon|hypr|ember"; palette "$2" ;;
+    record) [ $# -ge 3 ] || die "record NAME SECONDS"; record "$2" "$3" ;;
+    demo) shift; demo "$@" ;;
+    *) sed -n '3,14p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+esac

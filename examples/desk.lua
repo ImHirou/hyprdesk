@@ -9,7 +9,7 @@
 local desk = require("hyprdesk")
 
 desk.setup({
-    -- base wallpaper under everything: a picture (awww) or a prepared video (mpvpaper)
+    -- base wallpaper under everything: a picture (awww) or a prepared video (hyprdesk-media)
     wallpaper = desk.wallpaper({ src = "~/Pictures/wallpaper.png", transition = "fade" }),
 
     elements = {
@@ -18,6 +18,7 @@ desk.setup({
             src = "~/.cache/hyprdesk/clip-768x864.mp4",
             box = desk.region.left({ padding = { "10%", 0, "10%", "10%" } }), -- top right bottom left
             fit = "cover",
+            card = { radius = 16, shadow = 24 }, -- rounded corners, a border in the accent color, a shadow
         }),
         matrix = desk.term({
             cmd = desk.preset.cmatrix({ color = "magenta", speed = 6 }),
@@ -28,6 +29,7 @@ desk.setup({
             cmd = desk.preset.cbonsai({ wait = 8 }),
             box = { x = "55%", y = "50%", w = "20%", h = "40%" },
             tags = { "ambient" },
+            card = true, -- a card under the panel: the terminal sits inside its border and padding
         }),
         logo = desk.ascii({
             src = "/usr/share/pixmaps/archlinux-logo.png",
@@ -35,6 +37,8 @@ desk.setup({
             colors = "palette", -- the terminal's 16 colors (your kitty theme)
         }),
     },
+
+    -- palette = "wallust", -- colors from wallust (examples/wallust/hyprdesk.conf), applied on the fly
 
     rules = {
         { when = "window_focused", pause = "all" },             -- a focused window pauses everything

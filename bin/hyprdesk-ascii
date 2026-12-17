@@ -5,7 +5,10 @@
 # Runs inside a hyprdesk kitty panel. Renders <src> to the panel's size and keeps it there:
 #   picture → chafa once, redrawn only when the panel is resized (no CPU in between);
 #   GIF     → chafa animation, restarted at the new size on resize;
-#   video   → mpv --vo=tct (adapts to the size itself).
+#   video   → mpv draws the frames as characters (share/hyprdesk/mpv-ascii.lua), or as
+#             half-blocks with --symbols block (--vo=tct); both follow the panel's size.
+#             A link (https://…) is a video too: mpv opens it through yt-dlp, no AV1, a
+#             height just enough for the panel.
 #
 #   --colors full|256|palette|none   palette = the terminal's 16 colors (kitty theme)
 #   --symbols ascii|block|braille    ascii (default) and braille draw colored characters on
@@ -34,8 +37,13 @@ done
 [ $# -ge 1 ] || { echo "usage: hyprdesk-ascii [options] [--] <src> [args…]" >&2; exit 2; }
 src=$1
 shift
-[ -r "$src" ] || { echo "hyprdesk-ascii: cannot read $src" >&2; exit 1; }
+url=
+case $src in
+    http://* | https://*) url=1 ;;
+    *) [ -r "$src" ] || { echo "hyprdesk-ascii: cannot read $src" >&2; exit 1; } ;;
+esac
 
+here=$(dirname "$(readlink -f "$0")")
 dir=${XDG_RUNTIME_DIR:-/tmp}/hyprdesk
 inst=${HYPRDESK_INSTANCE:-ascii-$$}
 
@@ -88,6 +96,7 @@ case $lower in
     *.mp4|*.mkv|*.webm|*.mov|*.avi|*.m4v|*.ogv) kind=video ;;
     *) kind=image ;;
 esac
+[ -n "$url" ] && kind=video
 
 printf '\033[?25l'
 
@@ -118,10 +127,32 @@ fi
 
 # --- video: mpv draws text frames itself ---------------------------------------------------
 if [ "$kind" = video ] && [ "$tool" != custom ]; then
-    set -- --vo=tct --vo-tct-algo=half-blocks --really-quiet --no-audio --input-terminal=no \
-        --loop-file=inf --hwdec=auto-copy --vf="fps=${fps:-15}" "$@"
-    [ "$colors" = 256 ] && set -- --vo-tct-256=yes "$@"
-    exec mpv "$@" -- "$src"
+    wait_size
+    fps=${fps:-15}
+    if [ -n "$url" ]; then
+        # yt-dlp: no AV1 (decoded on the CPU), the lowest height that still fills the panel
+        case $symbols in
+            braille) need=$((LINES * 4)) ;;
+            block) need=$((LINES * 2)) ;;
+            *) need=$LINES ;;
+        esac
+        res=1080
+        for h in 144 240 360 480 720; do
+            if [ "$need" -le $h ]; then res=$h; break; fi
+        done
+        set -- --ytdl-format='bv[vcodec!^=av01]/b[vcodec!^=av01]' \
+            --ytdl-raw-options-append="format-sort=res:$res,fps:30,+vcodec:avc" "$@"
+    fi
+    set -- --really-quiet --no-audio --input-terminal=no --loop-file=inf --hwdec=auto-copy "$@"
+    if [ "$symbols" = block ]; then
+        [ "$colors" = 256 ] && set -- --vo-tct-256=yes "$@"
+        exec mpv --vo=tct --vo-tct-algo=half-blocks --vf="fps=$fps" "$@" -- "$src"
+    fi
+    script=$here/../share/hyprdesk/mpv-ascii.lua
+    [ -r "$script" ] || { echo "hyprdesk-ascii: missing $script" >&2; exit 1; }
+    exec mpv --vo=null --script="$script" \
+        --script-opts="hdascii-symbols=$symbols,hdascii-colors=$colors,hdascii-fps=$fps,hdascii-fit=$fit" \
+        "$@" -- "$src"
 fi
 
 # --- still picture: draw once, redraw on resize ---------------------------------------------

@@ -19,6 +19,7 @@
 ---@field show? fun(inst: hyprdesk.Instance): string|nil
 ---@field move? fun(inst: hyprdesk.Instance): string|nil             new geometry without a restart
 ---@field ready? fun(inst: hyprdesk.Instance): string|nil            once the PID of a new process is known
+---@field release? fun(inst: hyprdesk.Instance): string|nil          interactive: give the keyboard back
 ---@field stop fun(inst: hyprdesk.Instance): string
 
 ---@alias hyprdesk.InstanceState "deferred"|"starting"|"running"|"paused"|"hidden"|"stopping"|"stopped"|"crashed"|"failed"
@@ -57,6 +58,13 @@
 ---@field token? string              this start attempt (hyprdesk-run --token)
 ---@field streak? integer            consecutive crashes (backoff step)
 ---@field running_since? integer
+---@field start_at? integer          state.now() of the last spawn (kept while starting, for the next setup)
+---cards (SPEC §9.2)
+---@field card? hyprdesk.Card        drawn by this instance's process (hyprdesk-media --card, hyprdesk-card)
+---@field card_margin? integer[]     surface around the box for the shadow: top, right, bottom, left
+---@field companion? string         id of the card instance under this kitty element
+---@field parent? string            a card instance: id of its element
+---@field pointer_n? integer        interactive: polls in a row with the pointer over the panel
 
 local M = {}
 

@@ -1,8 +1,11 @@
 # Claude Code: personal local settings
 .claude/settings.local.json
 
-# hyprdesk-media build output
+# hyprdesk-media / hyprdesk-card build output
 media/build/
 
 # Claude Code runtime files
 .claude/scheduled_tasks.lock
+
+# Python bytecode (examples/showcase)
+__pycache__/

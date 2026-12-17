@@ -3,6 +3,7 @@
 
 local proc = require("hyprdesk.proc")
 local kitty = require("hyprdesk.kitty")
+local palette = require("hyprdesk.palette")
 local drivers = require("hyprdesk.drivers")
 
 ---@class hyprdesk.TermDriver: hyprdesk.Driver
@@ -39,11 +40,17 @@ function M.overrides(spec)
     return o
 end
 
----Validate the fields every kitty-hosted element shares (fonts, cwd, env, profile).
+---Validate the fields every kitty-hosted element shares (fonts, cwd, env, profile, palette).
 ---@param spec table
 ---@param cfg hyprdesk.Config
 function M.validate_common(spec, cfg)
     spec.profile = kitty.profile(M.overrides(spec), cfg.kitty.config)
+    -- panels take the palette's colors (wallust, a table); "kitty" leaves its theme alone
+    spec.recolor = cfg.palette and cfg.palette.apply and cfg.palette.source or nil
+    if spec.interactive and spec.kind ~= "term" then
+        cfg.warnings[#cfg.warnings + 1] = ("%s: interactive works for term and for host = \"media\"; ignored"):format(spec.id)
+    end
+    spec.interactive = spec.kind == "term" and spec.interactive and true or false
     if spec.transparent_black == nil then
         spec.transparent_black = true
     elseif type(spec.transparent_black) ~= "boolean" then
@@ -104,6 +111,8 @@ function M.restart_key(spec, _box)
     return proc.hash(proc.canon({
         kind = spec.kind, cmd = cmd, once = spec.once or false, cwd = spec.cwd, env = spec.env,
         profile = spec.profile.id, layer = spec.layer, glass = spec.glass or nil,
+        -- new in v0.3, only when set: keys of v0.2 panels stay the same
+        interactive = spec.interactive or nil, recolor = spec.recolor,
     }))
 end
 
@@ -140,16 +149,22 @@ function M.move(inst)
     return kitty.move(inst, inst.spec.profile)
 end
 
----Once the program's PID is known: glass underlay, transparent color0.
+---interactive: the pointer left the panel, the keyboard goes back (SPEC §10).
+function M.release(inst)
+    return kitty.release(inst, inst.spec.profile)
+end
+
+---Once the program's PID is known (and when the palette changes): palette, glass underlay,
+---transparent color0. With a card the card is the underlay: the panel stays clear.
 function M.ready(inst)
-    local spec, out = inst.spec, {}
-    if spec.glass then
-        out[#out + 1] = kitty.glass(inst, spec.profile, spec.glass)
-    end
-    if spec.transparent_black then
-        out[#out + 1] = kitty.transparent_black(inst, spec.profile, spec.glass and spec.glass.alpha or 0)
-    end
-    return #out > 0 and table.concat(out, "\n") or nil
+    local spec = inst.spec
+    local glass = not spec.card and spec.glass or false
+    return kitty.colors(inst, spec.profile, {
+        palette = spec.recolor and palette.file() or nil,
+        glass = glass,
+        transparent_black = spec.transparent_black,
+        alpha = glass and glass.alpha or 0,
+    })
 end
 
 function M.stop(inst)

@@ -6,16 +6,22 @@
 //                  [--opaque] [--sound] [--volume 50] [--no-loop] [--speed 1.0] [--hwdec vaapi]
 //                  [--fps 30] [--ytdl-format F] [--ytdl-sort S] [--interactive] [--on-click CMD]
 //                  [--ipc PATH]
+//                  [--card [--radius R] [--padding P] [--border W:COLOR] [--shadow S:COLOR]
+//                   [--margin T,R,B,L]]
 //                  [--mpv name=value]… [--hidden] [--paused] [--verbose] -- SRC
 //
 // Signals: USR1 pause, USR2 resume, RTMIN hide (pause + remove the surface), RTMIN+1 show
 // (the surface comes back, still paused), TERM/INT/HUP quit.
 //
 // The surface covers only the box (anchored top-left, exclusive zone -1, so margins count
-// from the monitor's corner). Without --interactive its input region is empty: clicks go
+// from the monitor's corner); with --card also --margin around it, room for the shadow. Without --interactive its input region is empty: clicks go
 // through. A frame is drawn only when mpv has a new one and the compositor asked for it
 // (frame callback); on pause mpv decodes nothing and nothing is drawn. The main loop sleeps
 // in poll() without a timeout.
+//
+// --card (SPEC §9.2): mpv draws into a texture of the content rect (the box inside the
+// border and the padding); a shader (card.h) puts it on a rounded card with a fill (--fill),
+// a border and a shadow. Without --card mpv draws straight into the surface, as before.
 //
 // Parts of the EGL/libmpv setup follow mpvpaper (GPL-3.0, https://github.com/GhostNaN/mpvpaper).
 
@@ -43,11 +49,14 @@
 
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
+#include <GL/glcorearb.h>
 #include <mpv/client.h>
 #include <mpv/render_gl.h>
 #include <wayland-client.h>
 #include <wayland-egl.h>
 
+#define CARD_GLSL
+#include "card.h"
 #include "cursor-shape-v1-client-protocol.h"
 #include "fractional-scale-v1-client-protocol.h"
 #include "viewporter-client-protocol.h"
@@ -67,8 +76,10 @@ static struct {
     bool sound, loop, interactive, opaque, verbose, hidden, paused;
     int volume, fps;
     char fill[12]; // "#AARRGGBB" for mpv's background-color
+    const char *fill_arg;
     const char *mpv[MAX_MPV_OPTS];
     int n_mpv;
+    struct card card;
 } O = {
     .ns = "hyprdesk-media",
     .fit = "cover",
@@ -119,6 +130,11 @@ static struct {
     EGLDisplay egl_display;
     EGLConfig egl_config;
     EGLContext egl_context;
+
+    // --card: mpv draws into tex (content size), the card shader puts it on the surface
+    GLuint fbo, tex, prog, vao;
+    int tex_w, tex_h;
+    GLint u_size, u_tex, u_card, u_content, u_radius, u_border, u_shadow, u_fill, u_border_c, u_shadow_c;
 
     mpv_handle *mpv;
     mpv_render_context *mpv_gl;
@@ -173,6 +189,8 @@ static void usage(void) {
           "         [--namespace NS] [--fit cover|contain|fill] [--fill '#RRGGBB[:ALPHA]'] [--opaque]\n"
           "         [--sound] [--volume N] [--no-loop] [--speed X] [--hwdec H] [--fps N]\n"
           "         [--ytdl-format F] [--ytdl-sort S] [--interactive] [--on-click CMD] [--ipc PATH]\n"
+          "         [--card [--radius R] [--padding P] [--border W:COLOR] [--shadow S:COLOR]\n"
+          "                 [--margin T,R,B,L]]\n"
           "         [--mpv name=value]... [--hidden] [--paused] [--verbose] -- SRC\n"
           "signals: USR1 pause, USR2 resume, RTMIN hide, RTMIN+1 show, TERM quit\n",
           stderr);
@@ -240,7 +258,28 @@ static void parse_args(int argc, char **argv) {
             if (strcmp(O.fit, "cover") && strcmp(O.fit, "contain") && strcmp(O.fit, "fill"))
                 die("--fit: cover, contain or fill, got %s", O.fit);
         } else if (!strcmp(a, "--fill")) {
-            parse_fill(NEXT());
+            O.fill_arg = NEXT();
+        } else if (!strcmp(a, "--card")) {
+            O.card.on = true;
+        } else if (!strcmp(a, "--radius") || !strcmp(a, "--padding")) {
+            const char *v = NEXT();
+            char *end;
+            double d = strtod(v, &end);
+            if (*end || end == v || d < 0 || d > 1000)
+                die("%s: expected a number 0..1000, got %s", a, v);
+            *(!strcmp(a, "--radius") ? &O.card.radius : &O.card.padding) = d;
+        } else if (!strcmp(a, "--border")) {
+            const char *b = NEXT();
+            if (!card_parse_size_color(b, &O.card.border, O.card.border_rgba))
+                die("--border: expected W:COLOR, got %s", b);
+        } else if (!strcmp(a, "--shadow")) {
+            const char *v = NEXT();
+            if (!card_parse_size_color(v, &O.card.shadow, O.card.shadow_rgba))
+                die("--shadow: expected S:COLOR, got %s", v);
+        } else if (!strcmp(a, "--margin")) {
+            const char *m = NEXT();
+            if (!card_parse_margin(m, O.card.margin))
+                die("--margin: expected T,R,B,L (0..1000), got %s", m);
         } else if (!strcmp(a, "--opaque")) {
             O.opaque = true;
         } else if (!strcmp(a, "--sound")) {
@@ -296,6 +335,22 @@ static void parse_args(int argc, char **argv) {
     O.src = argv[i];
     if (O.w <= 0)
         die("--box is required");
+    if (O.card.on) {
+        // the card has the fill; mpv leaves what the picture does not cover transparent
+        if (O.fill_arg && !card_parse_color(O.fill_arg, O.card.fill))
+            die("--fill: expected #RRGGBB[AA][:ALPHA], got %s", O.fill_arg);
+        double inset = 2 * (O.card.border + O.card.padding);
+        if (O.w - inset < 1 || O.h - inset < 1)
+            die("--card: the border and the padding leave no room inside %dx%d", O.w, O.h);
+        if (O.card.margin[0] > O.y || O.card.margin[3] > O.x)
+            die("--margin: the surface would start left of or above the monitor");
+        O.opaque = false; // rounded corners
+    } else {
+        if (O.card.margin[0] || O.card.margin[1] || O.card.margin[2] || O.card.margin[3])
+            die("--margin needs --card");
+        if (O.fill_arg)
+            parse_fill(O.fill_arg);
+    }
 }
 
 // --- mpv ---------------------------------------------------------------------------------------
@@ -342,6 +397,7 @@ static void init_mpv(void) {
     set_opt("osc", "no");
     set_opt("osd-level", "0");
     set_opt("background-color", O.fill);
+    set_opt("background", "color"); // not the checkerboard under pictures with alpha
     set_opt("keep-open", "always");
     set_opt("image-display-duration", "inf");
     set_opt("idle", "yes");
@@ -483,6 +539,152 @@ static void init_egl(void) {
         die("EGL: surfaceless context not supported");
 }
 
+// --- card (OpenGL) -----------------------------------------------------------------------------
+
+// Entry points through eglGetProcAddress: no link against libGL/libOpenGL.
+#define GL_FUNCS(X)                                                                                \
+    X(PFNGLGENFRAMEBUFFERSPROC, GenFramebuffers)                                                   \
+    X(PFNGLBINDFRAMEBUFFERPROC, BindFramebuffer)                                                   \
+    X(PFNGLFRAMEBUFFERTEXTURE2DPROC, FramebufferTexture2D)                                         \
+    X(PFNGLCHECKFRAMEBUFFERSTATUSPROC, CheckFramebufferStatus)                                     \
+    X(PFNGLGENTEXTURESPROC, GenTextures)                                                           \
+    X(PFNGLBINDTEXTUREPROC, BindTexture)                                                           \
+    X(PFNGLTEXIMAGE2DPROC, TexImage2D)                                                             \
+    X(PFNGLTEXPARAMETERIPROC, TexParameteri)                                                       \
+    X(PFNGLACTIVETEXTUREPROC, ActiveTexture)                                                       \
+    X(PFNGLCREATESHADERPROC, CreateShader)                                                         \
+    X(PFNGLSHADERSOURCEPROC, ShaderSource)                                                         \
+    X(PFNGLCOMPILESHADERPROC, CompileShader)                                                       \
+    X(PFNGLGETSHADERIVPROC, GetShaderiv)                                                           \
+    X(PFNGLGETSHADERINFOLOGPROC, GetShaderInfoLog)                                                 \
+    X(PFNGLCREATEPROGRAMPROC, CreateProgram)                                                       \
+    X(PFNGLATTACHSHADERPROC, AttachShader)                                                         \
+    X(PFNGLLINKPROGRAMPROC, LinkProgram)                                                           \
+    X(PFNGLGETPROGRAMIVPROC, GetProgramiv)                                                         \
+    X(PFNGLGETPROGRAMINFOLOGPROC, GetProgramInfoLog)                                               \
+    X(PFNGLUSEPROGRAMPROC, UseProgram)                                                             \
+    X(PFNGLGETUNIFORMLOCATIONPROC, GetUniformLocation)                                             \
+    X(PFNGLUNIFORM1IPROC, Uniform1i)                                                               \
+    X(PFNGLUNIFORM1FPROC, Uniform1f)                                                               \
+    X(PFNGLUNIFORM2FPROC, Uniform2f)                                                               \
+    X(PFNGLUNIFORM4FPROC, Uniform4f)                                                               \
+    X(PFNGLUNIFORM4FVPROC, Uniform4fv)                                                             \
+    X(PFNGLGENVERTEXARRAYSPROC, GenVertexArrays)                                                   \
+    X(PFNGLBINDVERTEXARRAYPROC, BindVertexArray)                                                   \
+    X(PFNGLDRAWARRAYSPROC, DrawArrays)                                                             \
+    X(PFNGLVIEWPORTPROC, Viewport)                                                                 \
+    X(PFNGLDISABLEPROC, Disable)
+
+static struct {
+#define X(type, name) type name;
+    GL_FUNCS(X)
+#undef X
+} gl;
+
+static GLuint compile(GLenum type, const char *src) {
+    GLuint sh = gl.CreateShader(type);
+    gl.ShaderSource(sh, 1, &src, NULL);
+    gl.CompileShader(sh);
+    GLint ok = 0;
+    gl.GetShaderiv(sh, GL_COMPILE_STATUS, &ok);
+    if (!ok) {
+        char msg[1024] = "";
+        gl.GetShaderInfoLog(sh, sizeof(msg), NULL, msg);
+        die("card shader: %s", msg);
+    }
+    return sh;
+}
+
+static void init_card(void) {
+#define X(type, name)                                                                              \
+    if (!(gl.name = (type)eglGetProcAddress("gl" #name)))                                         \
+        die("OpenGL: no gl" #name);
+    GL_FUNCS(X)
+#undef X
+    S.prog = gl.CreateProgram();
+    gl.AttachShader(S.prog, compile(GL_VERTEX_SHADER, CARD_VERT));
+    gl.AttachShader(S.prog, compile(GL_FRAGMENT_SHADER, CARD_FRAG));
+    gl.LinkProgram(S.prog);
+    GLint ok = 0;
+    gl.GetProgramiv(S.prog, GL_LINK_STATUS, &ok);
+    if (!ok) {
+        char msg[1024] = "";
+        gl.GetProgramInfoLog(S.prog, sizeof(msg), NULL, msg);
+        die("card shader: %s", msg);
+    }
+#define U(name) S.name = gl.GetUniformLocation(S.prog, #name)
+    U(u_size), U(u_tex), U(u_card), U(u_content), U(u_radius), U(u_border), U(u_shadow), U(u_fill), U(u_border_c),
+        U(u_shadow_c);
+#undef U
+    gl.GenVertexArrays(1, &S.vao);
+    gl.GenFramebuffers(1, &S.fbo);
+    gl.GenTextures(1, &S.tex);
+}
+
+// The texture mpv draws into: the content rect in buffer px.
+static void card_target(int w, int h) {
+    if (w == S.tex_w && h == S.tex_h)
+        return;
+    gl.BindTexture(GL_TEXTURE_2D, S.tex);
+    gl.TexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    gl.BindFramebuffer(GL_FRAMEBUFFER, S.fbo);
+    gl.FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, S.tex, 0);
+    if (gl.CheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
+        die("card: the %dx%d render target is incomplete", w, h);
+    gl.BindFramebuffer(GL_FRAMEBUFFER, 0);
+    S.tex_w = w;
+    S.tex_h = h;
+}
+
+// mpv's frame into the content rect, then the card with it onto the surface.
+static void render_card(void) {
+    double s = (double)S.buf_w / S.width; // buffer px per logical px
+    const int *m = O.card.margin;
+    double in = O.card.border + O.card.padding;
+    int cx = (int)lround((m[3] + in) * s), cy = (int)lround((m[0] + in) * s);
+    int cw = (int)lround((O.w - 2 * in) * s), ch = (int)lround((O.h - 2 * in) * s);
+    cw = cw < 1 ? 1 : cw;
+    ch = ch < 1 ? 1 : ch;
+    card_target(cw, ch);
+    int flip = 0, block = 0; // top row first, as the shader samples it
+    mpv_opengl_fbo fbo = {.fbo = (int)S.fbo, .w = cw, .h = ch, .internal_format = GL_RGBA8};
+    mpv_render_param params[] = {
+        {MPV_RENDER_PARAM_OPENGL_FBO, &fbo},
+        {MPV_RENDER_PARAM_FLIP_Y, &flip},
+        {MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME, &block},
+        {MPV_RENDER_PARAM_INVALID, NULL},
+    };
+    int err = mpv_render_context_render(S.mpv_gl, params);
+    if (err < 0)
+        say("render: %s", mpv_error_string(err));
+
+    gl.BindFramebuffer(GL_FRAMEBUFFER, 0);
+    gl.Viewport(0, 0, S.buf_w, S.buf_h);
+    gl.Disable(GL_BLEND); // the triangle writes every pixel
+    gl.Disable(GL_SCISSOR_TEST);
+    gl.UseProgram(S.prog);
+    gl.BindVertexArray(S.vao);
+    gl.ActiveTexture(GL_TEXTURE0);
+    gl.BindTexture(GL_TEXTURE_2D, S.tex);
+    gl.Uniform1i(S.u_tex, 0);
+    gl.Uniform2f(S.u_size, (float)S.buf_w, (float)S.buf_h);
+    gl.Uniform4f(S.u_card, (float)(m[3] * s), (float)(m[0] * s), (float)(O.w * s), (float)(O.h * s));
+    gl.Uniform4f(S.u_content, (float)cx, (float)cy, (float)cw, (float)ch);
+    gl.Uniform2f(S.u_radius, (float)(O.card.radius * s), (float)(fmax(O.card.radius - in, 0) * s));
+    gl.Uniform1f(S.u_border, (float)(O.card.border * s));
+    gl.Uniform1f(S.u_shadow, (float)(O.card.shadow * s));
+    gl.Uniform4fv(S.u_fill, 1, O.card.fill);
+    gl.Uniform4fv(S.u_border_c, 1, O.card.border_rgba);
+    gl.Uniform4fv(S.u_shadow_c, 1, O.card.shadow_rgba);
+    gl.DrawArrays(GL_TRIANGLES, 0, 3);
+    gl.BindVertexArray(0);
+    gl.UseProgram(0);
+}
+
 // --- drawing -----------------------------------------------------------------------------------
 
 static const struct wl_callback_listener frame_listener;
@@ -514,17 +716,21 @@ static void render(void) {
         say("eglMakeCurrent failed: 0x%x", eglGetError());
         return;
     }
-    int flip = 1, block = 0;
-    mpv_opengl_fbo fbo = {.fbo = 0, .w = S.buf_w, .h = S.buf_h};
-    mpv_render_param params[] = {
-        {MPV_RENDER_PARAM_OPENGL_FBO, &fbo},
-        {MPV_RENDER_PARAM_FLIP_Y, &flip},
-        {MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME, &block},
-        {MPV_RENDER_PARAM_INVALID, NULL},
-    };
-    int err = mpv_render_context_render(S.mpv_gl, params);
-    if (err < 0)
-        say("render: %s", mpv_error_string(err));
+    if (O.card.on) {
+        render_card();
+    } else {
+        int flip = 1, block = 0;
+        mpv_opengl_fbo fbo = {.fbo = 0, .w = S.buf_w, .h = S.buf_h};
+        mpv_render_param params[] = {
+            {MPV_RENDER_PARAM_OPENGL_FBO, &fbo},
+            {MPV_RENDER_PARAM_FLIP_Y, &flip},
+            {MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME, &block},
+            {MPV_RENDER_PARAM_INVALID, NULL},
+        };
+        int err = mpv_render_context_render(S.mpv_gl, params);
+        if (err < 0)
+            say("render: %s", mpv_error_string(err));
+    }
     S.frame_cb = wl_surface_frame(S.surface);
     wl_callback_add_listener(S.frame_cb, &frame_listener, NULL);
     if (!eglSwapBuffers(S.egl_display, S.egl_surface))
@@ -577,8 +783,9 @@ static void update_buffer(void) {
 static void layer_configure(void *data, struct zwlr_layer_surface_v1 *ls, uint32_t serial, uint32_t w, uint32_t h) {
     (void)data;
     zwlr_layer_surface_v1_ack_configure(ls, serial);
-    S.width = w ? (int)w : O.w;
-    S.height = h ? (int)h : O.h;
+    const int *m = O.card.margin;
+    S.width = w ? (int)w : O.w + m[1] + m[3];
+    S.height = h ? (int)h : O.h + m[0] + m[2];
     update_buffer();
     render(); // the first frame (mpv draws the current one even while paused)
 }
@@ -611,10 +818,11 @@ static void preferred_scale(void *data, struct wp_fractional_scale_v1 *f, uint32
 static const struct wp_fractional_scale_v1_listener fscale_listener = {.preferred_scale = preferred_scale};
 
 static void create_surface(void) {
+    const int *m = O.card.margin; // all 0 without --card
     S.surface = wl_compositor_create_surface(S.compositor);
     struct wl_region *input = wl_compositor_create_region(S.compositor);
     if (O.interactive)
-        wl_region_add(input, 0, 0, O.w, O.h);
+        wl_region_add(input, m[3], m[0], O.w, O.h); // the box, not the shadow
     wl_surface_set_input_region(S.surface, input);
     wl_region_destroy(input);
     if (O.opaque) {
@@ -631,10 +839,10 @@ static void create_surface(void) {
     }
     S.layer_surface =
         zwlr_layer_shell_v1_get_layer_surface(S.layer_shell, S.surface, S.out->wl, O.layer, O.ns);
-    zwlr_layer_surface_v1_set_size(S.layer_surface, (uint32_t)O.w, (uint32_t)O.h);
+    zwlr_layer_surface_v1_set_size(S.layer_surface, (uint32_t)(O.w + m[1] + m[3]), (uint32_t)(O.h + m[0] + m[2]));
     zwlr_layer_surface_v1_set_anchor(S.layer_surface,
                                      ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP | ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT);
-    zwlr_layer_surface_v1_set_margin(S.layer_surface, O.y, 0, 0, O.x);
+    zwlr_layer_surface_v1_set_margin(S.layer_surface, O.y - m[0], 0, 0, O.x - m[3]);
     zwlr_layer_surface_v1_set_exclusive_zone(S.layer_surface, -1);
     zwlr_layer_surface_v1_set_keyboard_interactivity(S.layer_surface,
                                                      ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_NONE);
@@ -958,6 +1166,8 @@ int main(int argc, char **argv) {
         die("no output %s", O.output ? O.output : "(none at all)");
 
     init_egl();
+    if (O.card.on)
+        init_card();
     init_mpv();
     if (!S.hidden)
         create_surface();

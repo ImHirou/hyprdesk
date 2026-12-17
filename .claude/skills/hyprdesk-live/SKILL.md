@@ -86,10 +86,12 @@ hyprctl -j layers | jq -c '.[] | .levels | to_entries[] | .key as $l | .value[] 
 ```
 
 Пауза. PID берётся из `$XDG_RUNTIME_DIR/hyprdesk/<inst>.pid`; `T` значит остановлен,
-`S`/`R` — работает.
+`S`/`R` — работает. С v0.3 в pid-файле три поля: `<pid> <starttime> <hash>` — `cat` в
+переменную даст все три.
 
 ```sh
-awk '{print $3}' /proc/<pid>/stat
+read -r pid _ < "$XDG_RUNTIME_DIR/hyprdesk/<inst>.pid"
+awk '{print $3}' /proc/$pid/stat
 ```
 
 Процессы: `pgrep -af 'hyprdesk|kitten panel|kitty \+kitten panel'`.
@@ -147,6 +149,17 @@ S9 из SPEC: на нём может запуститься бар и снег Q
 
 ## Известные грабли
 
+- Пустой воркспейс в сценарии: `hyprctl -j activeworkspace` → `.windows == 0` и
+  `hyprctl -j monitors` → `.[0].specialWorkspace.name == ""` (поля `id` у
+  `specialWorkspace` в 0.57 нет).
+- У btop есть file capabilities: его `/proc/<pid>/environ` принадлежит root, `tr … environ`
+  ничего не даст. Опознание — по `starttime` из pid-файла.
+- kitty `ls` → `is_focused` не показывает фокус клавиатуры у панели layer-shell. Дошли ли
+  клавиши, видит только пользователь.
+- Карточка kitty-элемента — свой экземпляр `<id>:card@<монитор>` (процесс `hyprdesk-card`).
+- Правка Lua-файлов dev-сборки (worktree) после `hyprctl eval` с её `package.path` живую
+  сессию не перезагружала (2026-12-17), но после правки повтори загрузку сам.
+
 - Перезагрузка конфига стирает Lua-состояние. Всё, что создано через `eval`, живёт только
   до неё.
 - `hl.exec_cmd` ничего не возвращает, и ошибки команды не видно. При отладке
@@ -166,6 +179,16 @@ S9 из SPEC: на нём может запуститься бар и снег Q
 - `pgrep -f '<строка>'` находит и твою же оболочку: её командная строка содержит эту строку.
   PID процесса бери из pid-файла или `ps -eo pid=,comm=` по имени.
 - Оболочка — zsh: `$opts` без кавычек не делится на слова. Нужно `${=opts}` или массив.
+- `hl.get_layers()` отдаёт и несмапленные слои (`mapped = false`: спрятанная kitty-панель),
+  `hyprctl -j layers` — только видимые. Проверяя видимость из Lua, смотри `l.mapped`.
+- У пользователя `binds.workspace_back_and_forth = true`: фокус на уже активный воркспейс
+  уводит на предыдущий. Перед `hl.dsp.focus` сверяй `hyprctl activeworkspace` (второе поле
+  первой строки: `workspace 8 (8) on monitor …`).
+- Пока showcase загружен (`examples/showcase/run start`), правка `lua/hyprdesk/*.lua`
+  перезагружает конфиг: showcase сменяется конфигом пользователя, Quickshell остаётся
+  остановленным. После правки — снова `run start`; в конце — `run stop`.
+- Пользователь может переключить воркспейс посреди съёмки: снимай `grim` только когда
+  активен нужный воркспейс (проверка перед каждым снимком), иначе в кадр попадут его окна.
 - hyprdesk-media: сигналы только самому PID (`kill -s USR1 <pid>`), не группе: дочерний
   yt-dlp от USR1 умер бы. Сборка без meson: см. команды в `media/meson.build` или собери
   руками wayland-scanner + gcc в `media/build/`.

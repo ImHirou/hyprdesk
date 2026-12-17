@@ -12,6 +12,9 @@ local layout = require("hyprdesk.layout")
 local drivers = require("hyprdesk.drivers")
 local policy_mod = require("hyprdesk.policy")
 local scenes_mod = require("hyprdesk.scenes")
+local card_mod = require("hyprdesk.card")
+local palette_mod = require("hyprdesk.palette")
+local card_driver = require("hyprdesk.drivers.card")
 
 local M = {}
 
@@ -24,6 +27,13 @@ M.CRASH_WINDOW_MS = 120000
 M.CRASH_LIMIT = 5
 M.STABLE_MS = 60000
 M.BATTERY_POLL_MS = 30000
+-- palette = "wallust": how often to look whether wallust rendered new colors (a `test -nt`
+-- in sh; `hyprdesk palette reload` applies them at once)
+M.PALETTE_POLL_MS = 10000
+-- interactive kitty panels (SPEC §10): where the pointer is, while one is on the desktop; it
+-- must stay on the panel this many polls before leaving gives the keyboard back
+M.POINTER_POLL_MS = 150
+M.POINTER_DWELL = 2
 -- a new scene must hold this long before the switch: with the 50 ms event debounce, quick
 -- flipping through workspaces does not jerk the scene (SPEC §7.2: 150 ms in total)
 M.SCENE_HOLD_MS = 100
@@ -59,6 +69,10 @@ local LIVE = { running = true, paused = true, hidden = true }
 ---@field spawn_seq integer
 ---@field suspended? boolean         the monitor is gone; nothing starts until it is back
 ---@field last_saved? string
+---@field palette hyprdesk.Palette
+---@field palette_id string          first line of the runtime palette file for this source
+---@field colors? table<string, string>  palette colors (nil: not known yet)
+---@field palette_force? boolean     apply the next palette_loaded() even without a change
 local Engine = {}
 Engine.__index = Engine
 
@@ -106,8 +120,41 @@ function M.new(cfg, bin)
         spawn_seq = 0,
         started = false,
         detached = false,
+        palette = cfg.palette,
     }, Engine)
+    self.palette_id = M.palette_id(cfg.palette, cfg.kitty.config)
+    if cfg.palette.source == "table" then
+        self.colors = cfg.palette.colors
+    else
+        -- left by an earlier setup() (the runtime directory outlives config reloads)
+        self.colors = M.read_palette(self.palette_id)
+    end
     return self, errors, warnings
+end
+
+---Identity of a palette source, written on the first line of the runtime palette file: a
+---file left by another source is not taken for this one.
+---@param p hyprdesk.Palette
+---@param kitty_config string
+---@return string
+function M.palette_id(p, kitty_config)
+    if p.source == "kitty" then
+        return "# hyprdesk palette: kitty " .. kitty_config
+    elseif p.source == "wallust" then
+        return "# hyprdesk palette: wallust " .. tostring(p.file)
+    end
+    return "# hyprdesk palette: table"
+end
+
+---Colors of the runtime palette file if it belongs to `id`.
+---@param id string
+---@return table<string, string>|nil
+function M.read_palette(id)
+    local text = state.read_file(palette_mod.file())
+    if not text or text:sub(1, #id + 1) ~= id .. "\n" then
+        return nil
+    end
+    return palette_mod.parse(text)
 end
 
 -- helpers ---------------------------------------------------------------------------------
@@ -186,6 +233,76 @@ end
 
 -- building instances ------------------------------------------------------------------------
 
+---Create or update the instance `id` of an element on `mon`: restart key, namespace, what
+---changed since the last build, its layer rule.
+---@param id string
+---@param element string
+---@param spec table
+---@param driver hyprdesk.Driver
+---@param box hyprdesk.Box
+---@param mon hyprdesk.Monitor
+---@param card? hyprdesk.Card      drawn by this instance's own process (hyprdesk-media, hyprdesk-card)
+---@param rule_extra? table        more layer rule fields
+---@return hyprdesk.Instance
+function Engine:place(id, element, spec, driver, box, mon, card, rule_extra)
+    local inst = self.instances[id]
+    if not inst then
+        ---@diagnostic disable-next-line: missing-fields
+        inst = { id = id, element = element, monitor = mon.name, state = "stopped" } --[[@as hyprdesk.Instance]]
+        self.instances[id] = inst
+    end
+    local old_hash, old_place = inst.hash, inst.box and placement(inst.box, inst.mon)
+    inst.mon, inst.spec, inst.driver, inst.bin, inst.seq = mon, spec, driver, self.bin, spec.seq
+    inst.box = box
+    inst.card = card
+    inst.card_margin = card and card_mod.margin(card, box, mon) or nil
+    inst.hash = driver.restart_key(spec, box)
+    if card then
+        -- the card is drawn at start; its colors may come from the palette
+        inst.hash = inst.hash .. "+" .. card_mod.key(card, inst.card_margin --[[@as integer[] ]])
+    end
+    if not driver.move then
+        -- surfaces placed against the monitor size cannot follow a new size in place
+        inst.hash = inst.hash .. "@" .. math.floor(mon.w + 0.5) .. "x" .. math.floor(mon.h + 0.5)
+    end
+    inst.namespace = driver.namespace and driver.namespace(inst) or ("hyprdesk:" .. id)
+    if old_hash and (LIVE[inst.state] or inst.state == "starting") then
+        if old_hash ~= inst.hash then
+            inst.needs_restart = true
+        elseif old_place and old_place ~= placement(box, mon) and driver.move then
+            inst.needs_move = true
+        end
+    end
+    if not shared(inst) and not self.rules_set[inst.namespace] then
+        self.rules_set[inst.namespace] = true
+        local rule = { match = { namespace = inst.namespace } } ---@type HL.LayerRuleSpec
+        if spec.animation == "none" then
+            rule.no_anim = true
+        else
+            rule.animation = spec.animation
+        end
+        for k, v in pairs(rule_extra or {}) do
+            rule[k] = v
+        end
+        hlx.layer_rule(rule)
+    elseif spec.glass and shared(inst) then
+        log.warn("%s: glass needs its own layer namespace (host = \"media\")", id)
+    end
+    return inst
+end
+
+---Glass under an element: blur by layer rule. Pixels more transparent than the underlay
+---(the card's fill when there is a card) stay unblurred, so blur follows its shape.
+---@param glass {alpha: number}|false
+---@param card? hyprdesk.Card
+---@return table|nil
+local function blur_rule(glass, card)
+    if not glass then
+        return nil
+    end
+    return { blur = true, ignore_alpha = card and card_mod.ignore_alpha(card) or math.floor(glass.alpha * 80) / 100 }
+end
+
 ---Resolve boxes for the current monitor; create or update instances. Instances that are
 ---no longer wanted (the monitor changed) are stopped through `out`.
 ---@param out string[]
@@ -209,47 +326,32 @@ function Engine:build(out)
             log.error("element %s: %s", eid, tostring(box))
         else
             local id = eid .. "@" .. mon.name
-            local inst = self.instances[id]
-            if not inst then
-                ---@diagnostic disable-next-line: missing-fields
-                inst = { id = id, element = eid, monitor = mon.name, state = "stopped" } --[[@as hyprdesk.Instance]]
-                self.instances[id] = inst
+            local kitty_host = spec.profile ~= nil
+            local card = spec.card and card_mod.resolve(spec.card, self.colors, kitty_host and "kitty" or "media", spec.glass)
+            local inst
+            if card and kitty_host then
+                -- a kitty panel cannot draw a card: hyprdesk-card does, on a surface under the
+                -- panel, and the panel goes inside the card's border and padding
+                inst = self:place(id, eid, spec, driver, card_mod.inset(box, card), mon, nil, nil)
+                local cid = card_driver.element_id(eid) .. "@" .. mon.name
+                local cspec = {
+                    kind = "card", id = card_driver.element_id(eid), seq = spec.seq, layer = spec.layer,
+                    animation = spec.animation, inactive = spec.inactive, restart = "on-failure",
+                    rules = false, tags = {}, prestart = false, enabled = true, glass = spec.glass,
+                }
+                local extra = blur_rule(spec.glass, card) or {}
+                extra.order = card_driver.ORDER
+                local c = self:place(cid, cspec.id, cspec, card_driver, box, mon, card, extra)
+                c.parent, inst.companion = id, cid
+                order[#order + 1] = id
+                order[#order + 1] = cid
+                seen[id], seen[cid] = true, true
+            else
+                inst = self:place(id, eid, spec, driver, box, mon, card or nil, blur_rule(spec.glass, card or nil))
+                inst.companion = nil
+                order[#order + 1] = id
+                seen[id] = true
             end
-            local old_hash, old_place = inst.hash, inst.box and placement(inst.box, inst.mon)
-            inst.mon, inst.spec, inst.driver, inst.bin, inst.seq = mon, spec, driver, self.bin, spec.seq
-            inst.box = box
-            inst.hash = driver.restart_key(spec, box)
-            if not driver.move then
-                -- surfaces placed against the monitor size cannot follow a new size in place
-                inst.hash = inst.hash .. "@" .. math.floor(mon.w + 0.5) .. "x" .. math.floor(mon.h + 0.5)
-            end
-            inst.namespace = driver.namespace and driver.namespace(inst) or ("hyprdesk:" .. id)
-            if old_hash and (LIVE[inst.state] or inst.state == "starting") then
-                if old_hash ~= inst.hash then
-                    inst.needs_restart = true
-                elseif old_place and old_place ~= placement(box, mon) and driver.move then
-                    inst.needs_move = true
-                end
-            end
-            if not shared(inst) and not self.rules_set[inst.namespace] then
-                self.rules_set[inst.namespace] = true
-                local rule = { match = { namespace = inst.namespace } } ---@type HL.LayerRuleSpec
-                if spec.animation == "none" then
-                    rule.no_anim = true
-                else
-                    rule.animation = spec.animation
-                end
-                if spec.glass then
-                    -- blur follows the underlay: pixels more transparent than it stay unblurred
-                    rule.blur = true
-                    rule.ignore_alpha = math.floor(spec.glass.alpha * 80) / 100
-                end
-                hlx.layer_rule(rule)
-            elseif spec.glass and shared(inst) then
-                log.warn("%s: glass needs its own layer namespace (host = \"media\")", id)
-            end
-            order[#order + 1] = id
-            seen[id] = true
         end
     end
     self.order = order
@@ -264,6 +366,33 @@ function Engine:build(out)
             self.instances[id] = nil
         end
     end
+    return true
+end
+
+---setup() again while an instance of the previous one was starting (its process has not
+---written the pid file yet): spawning now would start a second copy that also passes the
+---token check. Wait for that start instead; a changed config restarts it once it is up.
+---@param inst hyprdesk.Instance
+---@param s table saved state of the instance
+---@return boolean
+function Engine:start_under_way(inst, s)
+    local timeout = inst.driver.start_timeout or 5000
+    if s.state ~= "starting" or math.type(s.since) ~= "integer" or state.now() - s.since >= timeout then
+        return false
+    end
+    inst.state = "starting"
+    inst.pid, inst.starttime = nil, nil
+    inst.start_at, inst.token = s.since, s.token
+    inst.needs_restart = s.hash ~= inst.hash or nil
+    if not inst.needs_restart and s.geo and s.geo ~= layout.geo(inst.box) and inst.driver.move then
+        inst.needs_move = true
+    end
+    local p = inst.spec.profile
+    if p and not self.profile_starting[p.id] then
+        self.profile_starting[p.id] = inst.id -- other panels of its kitty wait for this one
+    end
+    self.dirty = true
+    self:arm_start_timeout(inst)
     return true
 end
 
@@ -285,14 +414,16 @@ function Engine:adopt(out)
                 -- config changed (maybe even the namespace): no need to wait for its layer
                 inst.state = info.state == "T" and "paused" or "running"
                 inst.needs_restart = true
-            elseif layer then
+            elseif layer and layer.mapped then
                 local frozen = info.state == "T" or s.state == "paused" or s.state == "hidden"
                 inst.state = frozen and "paused" or "running"
                 local lb = { x = layer.x - self.mon.x, y = layer.y - self.mon.y, w = layer.w, h = layer.h }
                 if not shared(inst) and inst.driver.move and layout.geo(lb) ~= layout.geo(inst.box) then
                     inst.needs_move = true
                 end
-            elseif s.state == "hidden" then
+            elseif s.state == "hidden" or (layer and info.state == "T") then
+                -- hidden: kitty keeps the surface of a hidden panel, unmapped (a hide sent
+                -- now could overtake the show of the next batch)
                 inst.state = "hidden"
                 if s.geo and s.geo ~= layout.geo(inst.box) and inst.driver.move then
                     inst.needs_move = true
@@ -303,6 +434,8 @@ function Engine:adopt(out)
                 self:arm_start_timeout(inst)
             end
             log.info("%s: adopted pid %d (%s)%s", id, inst.pid, inst.state, inst.needs_restart and ", config changed → restart" or "")
+        elseif self:start_under_way(inst, s) then
+            log.info("%s: its start from the previous setup is under way, waiting for it", id)
         else
             inst.state = "stopped"
             inst.pid, inst.starttime = nil, nil
@@ -379,8 +512,178 @@ function Engine:start()
     if self.needs.time then
         self:arm_clock()
     end
+    self:palette_sync(out)
+    self:watch_pointer()
+    if self.palette.source == "wallust" then
+        local src, file = proc.quote(self.palette.file), proc.quote(palette_mod.file())
+        -- cheap check in sh; the helper runs only when wallust wrote the file again
+        local poll = "{ test ! -r " .. src .. " || test " .. file .. " -nt " .. src .. " || " .. self:palette_cmd(false) .. " }"
+        hlx.timer(function()
+            self:flush({ poll })
+        end, M.PALETTE_POLL_MS, true)
+    end
     self:flush(out)
     self:tick()
+end
+
+-- interactive panels -----------------------------------------------------------------------
+
+---A kitty panel with `interactive = true` takes the keyboard on click, and Wayland moves it
+---only to another surface: on an empty desktop nothing takes it back. So while such a panel
+---is up, the pointer is looked at (a Lua call, no process); when it leaves the panel after
+---resting on it, the panel gives the keyboard back. Only when the config has one.
+function Engine:watch_pointer()
+    for _, inst in pairs(self.instances) do
+        if inst.spec.interactive and inst.driver.release then
+            hlx.timer(function()
+                self:poll_pointer()
+            end, M.POINTER_POLL_MS, true)
+            return
+        end
+    end
+end
+
+function Engine:poll_pointer()
+    if self.detached or not self.started or self.suspended then
+        return
+    end
+    local x, y, out
+    for _, id in ipairs(self.order) do
+        local inst = self.instances[id]
+        if inst.spec.interactive and inst.driver.release then
+            if inst.pid and (inst.state == "running" or inst.state == "paused") then
+                if not x then
+                    x, y = hlx.cursor()
+                    if not x then
+                        return
+                    end
+                end
+                local b, m = inst.box, self.mon --[[@as hyprdesk.Monitor]]
+                local bx, by = m.x + b.x, m.y + b.y
+                if x >= bx and x < bx + b.w and y >= by and y < by + b.h then
+                    inst.pointer_n = (inst.pointer_n or 0) + 1
+                elseif inst.pointer_n then
+                    local rested = inst.pointer_n >= M.POINTER_DWELL
+                    inst.pointer_n = nil
+                    local cmd = rested and inst.driver.release(inst)
+                    if cmd then
+                        out = out or {}
+                        out[#out + 1] = cmd
+                    end
+                end
+            else
+                inst.pointer_n = nil
+            end
+        end
+    end
+    if out then
+        self:flush(out)
+    end
+end
+
+-- palette ------------------------------------------------------------------------------------
+
+---Command that brings the runtime palette file up to date in the background. The helper
+---calls back palette_loaded() when the colors changed (always with `notify`).
+---@param notify boolean
+---@return string
+function Engine:palette_cmd(notify)
+    local helper = (self.bin ~= "" and (self.bin .. "/") or "") .. "hyprdesk-palette"
+    local p = self.palette
+    local kc = self.cfg.kitty.config
+    if kc ~= "user" and kc ~= "none" then
+        kc = proc.expand(kc)
+    end
+    local argv = p.source == "kitty" and { helper, "kitty", kc, self.palette_id }
+        or { helper, "file", tostring(p.file), self.palette_id }
+    if notify then
+        argv[#argv + 1] = "--notify"
+    end
+    return proc.argv(argv) .. " &"
+end
+
+---@return boolean
+function Engine:has_cards()
+    for _, inst in pairs(self.instances) do
+        if inst.card then
+            return true
+        end
+    end
+    return false
+end
+
+---At start: the runtime palette file for this source. A table is written at once (before
+---any panel of this batch asks for it); kitty and wallust colors come from the helper.
+---@param out string[]
+function Engine:palette_sync(out)
+    local p = self.palette
+    if p.source == "table" then
+        local text = self.palette_id .. "\n" .. palette_mod.render(p.colors --[[@as table<string, string>]])
+        if state.read_file(palette_mod.file()) ~= text then
+            out[#out + 1] = "printf '%s' " .. proc.quote(text) .. " > " .. proc.quote(palette_mod.file())
+            -- panels adopted from the last setup() still have the old colors
+            self:recolor_panels(out)
+        end
+    elseif p.source == "wallust" or self:has_cards() then
+        -- kitty: the panels keep kitty's own theme, only cards need its colors
+        out[#out + 1] = self:palette_cmd(false)
+    end
+end
+
+---Apply the palette (and what depends on it) to every live panel that takes it.
+---@param out string[]
+function Engine:recolor_panels(out)
+    for _, id in ipairs(self.order) do
+        local inst = self.instances[id]
+        if inst.spec.recolor and inst.pid and LIVE[inst.state] and inst.driver.ready then
+            local cmd = inst.driver.ready(inst)
+            if cmd then
+                out[#out + 1] = cmd
+            end
+        end
+    end
+end
+
+---bin/hyprdesk-palette wrote new colors: panels get them, cards are drawn again.
+function Engine:palette_loaded()
+    if self.detached or self.palette.source == "table" then
+        return
+    end
+    local colors = M.read_palette(self.palette_id)
+    if not colors then
+        log.warn("palette: %s holds no colors of this source", palette_mod.file())
+        return
+    end
+    local force = self.palette_force
+    self.palette_force = nil
+    if not force and self.colors and proc.canon(colors) == proc.canon(self.colors) then
+        return
+    end
+    self.colors = colors
+    log.info("palette: new colors (%s)", self.palette.source)
+    if not self.started then
+        return
+    end
+    local out = {}
+    if self:build(out) then -- cards: new colors → new restart keys
+        if self.palette.apply then
+            self:recolor_panels(out)
+        end
+    end
+    self:flush(out)
+    self:poke(0)
+end
+
+---`hyprdesk palette reload`: read the colors again and apply them even if they look the same.
+function Engine:palette_reload()
+    if self.palette.source == "table" then
+        local out = {}
+        self:recolor_panels(out)
+        self:flush(out)
+        return
+    end
+    self.palette_force = true
+    self:flush({ self:palette_cmd(true) })
 end
 
 ---Re-evaluate right after every minute boundary (time conditions of rules and scenes).
@@ -555,22 +858,32 @@ function Engine:tick()
     local out = {}
     for _, id in ipairs(self.order) do
         local inst = self.instances[id]
-        local want, w, active = self.policy:decide(ctx, inst, self.modes[id] or "auto", now)
-        if w and (not wake or w < wake) then
-            wake = w
+        if not inst.parent then
+            local want, w, active = self.policy:decide(ctx, inst, self.modes[id] or "auto", now)
+            if w and (not wake or w < wake) then
+                wake = w
+            end
+            inst.rules_want, inst.active_rules = want, active
+            inst.in_scene = self.scenes:contains(ctx.scene, inst.element)
+            if not inst.in_scene then
+                -- outside the active scene: hidden (back at once) or stopped (memory freed)
+                want = policy_mod.stronger(want, inst.spec.inactive or "hide")
+            end
+            inst.want = want
         end
-        inst.rules_want, inst.active_rules = want, active
-        inst.in_scene = self.scenes:contains(ctx.scene, inst.element)
-        if not inst.in_scene then
-            -- outside the active scene: hidden (back at once) or stopped (memory freed)
-            want = policy_mod.stronger(want, inst.spec.inactive or "hide")
-        end
-        inst.want = want
     end
     self:hold_wallpaper()
     for _, id in ipairs(self.order) do
         local inst = self.instances[id]
-        self:drive(inst, inst.want, out, now)
+        if not inst.parent then
+            self:drive(inst, inst.want, out, now)
+            local c = inst.companion and self.instances[inst.companion]
+            if c then
+                -- the card follows its element (after it moved this pass)
+                c.in_scene, c.want = inst.in_scene, M.companion_want(inst)
+                self:drive(c, c.want, out, now)
+            end
+        end
     end
     self:flush(out)
     self:schedule_wake(wake, now)
@@ -579,6 +892,23 @@ function Engine:tick()
         -- SPEC §14: evaluate() budget is under 1 ms for 20 elements
         log.debug("tick: %.3f ms CPU, %d command(s)", ((state.thread_ns() or t0) - t0) / 1e6, #out)
     end
+end
+
+---What the card of an element wants: shown while the element is up (or about to be),
+---hidden while the element is hidden or not started, stopped with it.
+---@param p hyprdesk.Instance the element
+---@return hyprdesk.Action
+function M.companion_want(p)
+    if p.want == "stop" or p.want == "hide" then
+        return p.want
+    end
+    if p.state == "failed" then
+        return "stop"
+    end
+    if p.state == "deferred" or (p.state == "stopped" and not p.waiting) then
+        return "hide" -- not up and not starting now: nothing to put the card under
+    end
+    return "run"
 end
 
 ---@param at integer|nil
@@ -723,6 +1053,11 @@ end
 ---@param out string[]
 ---@param _now integer
 function Engine:spawn(inst, out, _now)
+    if inst.card and inst.card.pending then
+        -- its card needs a palette color; the palette arrives through palette_loaded()
+        self:set_state(inst, "deferred", "waiting for the palette")
+        return
+    end
     local p = inst.spec.profile
     if p then
         -- the first panel of a profile starts the kitty process; the rest wait for its layer
@@ -745,6 +1080,7 @@ function Engine:spawn(inst, out, _now)
     out[#out + 1] = "printf '%s' " .. proc.quote(inst.token) .. " > " .. proc.quote(state.path(inst.id .. ".token"))
     out[#out + 1] = inst.driver.spawn(inst)
     inst.pid, inst.starttime = nil, nil
+    inst.start_at = state.now()
     self.dirty = true
     inst.expect_close, inst.expect_open = nil, nil
     self:set_state(inst, "starting")
@@ -997,7 +1333,8 @@ function Engine:check_alive(inst)
         return -- learn_pid decides (it gives up with a crash if no process shows up)
     end
     local alive = self:alive(inst)
-    if alive and self:find_layer(inst, hlx.layers()) then
+    local layer = self:find_layer(inst, hlx.layers())
+    if alive and layer and layer.mapped then
         return
     end
     self:crashed(inst, alive and "its layer closed" or "process exited")
@@ -1013,7 +1350,7 @@ function Engine:select(target)
     local list = {}
     for _, id in ipairs(self.order) do
         local inst = self.instances[id]
-        if f(inst) then
+        if not inst.parent and f(inst) then -- a card follows its element
             list[#list + 1] = inst
         end
     end
@@ -1104,9 +1441,12 @@ function Engine:save()
     end
     local inst_t = {}
     for id, inst in pairs(self.instances) do
+        local starting = inst.state == "starting"
         inst_t[id] = {
             pid = inst.pid, starttime = inst.starttime, hash = inst.hash, state = inst.state,
             geo = inst.box and layout.geo(inst.box) or nil,
+            -- a start under way: the next setup() waits for it instead of a second copy
+            since = starting and inst.start_at or nil, token = starting and inst.token or nil,
         }
     end
     local t = {
@@ -1173,7 +1513,7 @@ function Engine:status()
     table.sort(flags)
     return {
         monitor = self.mon and self.mon.name, started = self.started, instances = list, flags = flags,
-        on_battery = self.battery,
+        on_battery = self.battery, palette = self.palette.source, palette_known = self.colors ~= nil,
         scene = self.scene, scene_why = self.scene_why, manual_scene = self.manual_scene,
         scenes = self.scenes.names, implicit_scene = self.scenes.implicit,
     }
@@ -1213,8 +1553,8 @@ function Engine:status_text()
     for _, r in ipairs(self.policy.rules) do
         lines[#lines + 1] = ("  rule #%d: %s"):format(r.index, r.desc)
     end
-    lines[#lines + 1] = ("  flags: %s; power: %s"):format(#s.flags > 0 and table.concat(s.flags, ", ") or "none",
-        s.on_battery and "battery" or "AC")
+    lines[#lines + 1] = ("  flags: %s; power: %s; palette: %s%s"):format(#s.flags > 0 and table.concat(s.flags, ", ") or "none",
+        s.on_battery and "battery" or "AC", s.palette, s.palette_known and "" or " (colors not read yet)")
     return table.concat(lines, "\n")
 end
 

@@ -1,0 +1,65 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# hyprdesk-palette kitty <user|none|PATH> <id> [--notify]
+#     colors of the kitty theme (cards use them; panels keep the theme as it is)
+# hyprdesk-palette file <SRC> <id> [--notify]
+#     colors from SRC: kitty.conf syntax (a wallust template, a kitty theme) or wallust's JSON
+#
+# Writes $XDG_RUNTIME_DIR/hyprdesk/palette.conf — kitty.conf syntax, the first line is <id>,
+# so hyprdesk knows which source it came from — and tells hyprdesk (`hyprdesk palette loaded`)
+# when the colors changed (--notify: always). Runs in the background via hl.exec_cmd, never
+# inside the compositor.
+
+[ $# -ge 3 ] || { echo "usage: hyprdesk-palette kitty|file <src> <id> [--notify]" >&2; exit 2; }
+mode=$1 src=$2 id=$3 notify=${4-}
+dir=${XDG_RUNTIME_DIR:-/tmp}/hyprdesk
+out=$dir/palette.conf
+here=$(dirname "$(readlink -f "$0")")
+mkdir -p "$dir"
+tmp=$(mktemp "$dir/palette.XXXXXX") || exit 1
+trap 'rm -f "$tmp" "$tmp.body"' EXIT
+
+case $mode in
+    kitty)
+        command -v kitty >/dev/null || { echo "hyprdesk-palette: kitty not found" >&2; exit 1; }
+        HD_KITTY=$src kitty +runpy '
+import os
+from kitty.config import load_config
+from kitty.constants import config_dir
+s = os.environ["HD_KITTY"]
+paths = () if s == "none" else ((os.path.join(config_dir, "kitty.conf"),) if s == "user" else (s,))
+o = load_config(*paths)
+c = lambda v: "#%02X%02X%02X" % (v.red, v.green, v.blue)
+print("foreground", c(o.foreground))
+print("background", c(o.background))
+for i in range(16):
+    print("color%d" % i, "#%06X" % (o.color_table[i] & 0xFFFFFF))
+' >"$tmp.body" || { echo "hyprdesk-palette: cannot read the kitty theme" >&2; exit 1; }
+        ;;
+    file)
+        [ -r "$src" ] || {
+            echo "hyprdesk-palette: cannot read $src (palette = \"wallust\": add the template, see README)" >&2
+            exit 1
+        }
+        # wallust JSON ("color0": "#RRGGBB") → "color0 #RRGGBB"; kitty.conf lines pass as they are
+        sed -E 's/^[[:space:]]*"([a-z0-9]+)"[[:space:]]*:[[:space:]]*"(#[0-9A-Fa-f]{6})",?[[:space:]]*$/\1 \2/' "$src" |
+            awk '$1 ~ /^(foreground|background|color([0-9]|1[0-5]))$/ && $2 ~ /^#[0-9A-Fa-f]+$/ && length($2) == 7 {
+                    print $1, toupper($2) }' >"$tmp.body"
+        [ -s "$tmp.body" ] || { echo "hyprdesk-palette: no colors in $src" >&2; exit 1; }
+        ;;
+    *)
+        echo "hyprdesk-palette: mode kitty or file, got $mode" >&2
+        exit 2
+        ;;
+esac
+
+{ printf '%s\n' "$id"; cat "$tmp.body"; } >"$tmp"
+if cmp -s "$tmp" "$out"; then
+    touch "$out" # newer than the source again: the next check stays quiet
+    [ "$notify" = --notify ] || exit 0
+else
+    chmod 644 "$tmp"
+    mv -f "$tmp" "$out"
+fi
+"$here/hyprdesk" palette loaded >/dev/null 2>&1
+exit 0

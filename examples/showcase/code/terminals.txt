@@ -1,0 +1,8 @@
+-- WS 9 · terminal programs: one kitty for all of them
+sysmon = desk.term({ cmd = { "btop", "-p", "2" }, interactive = true }),
+matrix = desk.term({ cmd = desk.preset.cmatrix(), glass = true }),
+bonsai = desk.term({ cmd = desk.preset.cbonsai() }),
+life = desk.term({ cmd = { "life.py", "--seed", logo } }), -- Life
+
+rules = { { when = "windows_present", pause = "all" } },
+-- paused = frozen by SIGSTOP: 0% CPU, the last frame stays

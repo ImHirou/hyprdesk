@@ -62,6 +62,9 @@ function F.install(opts)
         get_active_window = function()
             return fake.active
         end,
+        get_cursor_pos = function()
+            return fake.cursor
+        end,
         get_layers = function()
             return layer_list()
         end,
@@ -141,7 +144,7 @@ function F.install(opts)
     end
 
     local function open_layer(p)
-        local l = { namespace = p.ns, pid = p.layer_pid or p.pid, layer = 1, x = p.box.x, y = p.box.y, w = p.box.w, h = p.box.h }
+        local l = { namespace = p.ns, pid = p.layer_pid or p.pid, layer = 1, x = p.box.x, y = p.box.y, w = p.box.w, h = p.box.h, mapped = true }
         p.layer = l
         fake.layers[#fake.layers + 1] = l
         fake.emit("layer.opened", l)
@@ -159,6 +162,24 @@ function F.install(opts)
         end
         p.layer = nil
         fake.emit("layer.closed", { namespace = p.ns, pid = -1, layer = 1, x = 0, y = 0, w = 0, h = 0 })
+    end
+
+    -- kitty hides a panel by unmapping it: the surface stays in get_layers(), mapped = false
+    local function unmap_layer(p)
+        if not p.layer or p.layer.mapped == false then
+            return
+        end
+        p.layer.mapped = false
+        fake.emit("layer.closed", { namespace = p.ns, pid = -1, layer = 1, x = 0, y = 0, w = 0, h = 0 })
+    end
+
+    local function map_layer(p)
+        if not p.layer then
+            open_layer(p)
+        elseif p.layer.mapped == false then
+            p.layer.mapped = true
+            fake.emit("layer.opened", p.layer)
+        end
     end
 
     ---Simulate the death of a process (crash or after SIGTERM).
@@ -180,9 +201,10 @@ function F.install(opts)
         return nil
     end
 
+    ---The visible (mapped) layer of a namespace.
     function fake.layer_of(ns)
         for _, l in ipairs(fake.layers) do
-            if l.namespace == ns then
+            if l.namespace == ns and l.mapped ~= false then
                 return l
             end
         end
@@ -190,7 +212,7 @@ function F.install(opts)
     end
 
     local function spawn(line)
-        local hash, id = line:match("hyprdesk%-run %-%-hash (%S+) [^\n]-([%w_%.%-]+@[%w_%-]+) %-%-")
+        local hash, id = line:match("hyprdesk%-run %-%-hash (%S+) [^\n]-([%w_%.:%-]+@[%w_%-]+) %-%-")
         if not id or fake.fail_spawn[id] then
             return
         end
@@ -203,7 +225,7 @@ function F.install(opts)
             local r = tonumber(line:match("%-%-margin%-right=(%d+)"))
             local b = tonumber(line:match("%-%-margin%-bottom=(%d+)"))
             box = { x = l, y = t, w = W - l - r, h = H - t - b }
-        elseif line:find("hyprdesk-media", 1, true) then
+        elseif line:find("hyprdesk-media", 1, true) or line:find("hyprdesk-card", 1, true) then
             ns = line:match("%-%-namespace (%S+)")
             local x, y, w, h = line:match("%-%-box (%d+),(%d+),(%d+),(%d+)")
             box = { x = tonumber(x), y = tonumber(y), w = tonumber(w), h = tonumber(h) }
@@ -288,10 +310,10 @@ function F.install(opts)
                     if pid then
                         local p = fake.procs[tonumber(pid)]
                         if p and action == "hide" then
-                            close_layer(p)
-                        elseif p and action == "show" and not p.layer then
-                            open_layer(p)
-                        elseif p and action == "os-panel" then
+                            unmap_layer(p)
+                        elseif p and action == "show" then
+                            map_layer(p)
+                        elseif p and action == "os-panel" and line:find("margin%-top=") then
                             local t = tonumber(line:match("margin%-top=(%d+)"))
                             local l = tonumber(line:match("margin%-left=(%d+)"))
                             local r = tonumber(line:match("margin%-right=(%d+)"))

@@ -16,11 +16,16 @@ local COLORS = { "full", "256", "palette", "none" }
 
 function M.validate(spec, cfg)
     local src = proc.expand(drivers.need_string(spec.src, "src"))
-    if drivers.is_url(src) then
-        error("src: links are not supported yet (v0.2); download the file first", 0)
-    end
     spec.src = src
-    spec.media = drivers.media(src) or "image"
+    if drivers.is_url(src) then
+        -- a link is a video: mpv opens it through yt-dlp (bin/hyprdesk-ascii)
+        if not src:match("^https?://") then
+            error("src: only http(s) links are supported", 0)
+        end
+        spec.media = "video"
+    else
+        spec.media = drivers.media(src) or "image"
+    end
     spec.static = spec.media == "image"
     if type(spec.tool) == "function" then
         -- called with placeholders; hyprdesk-ascii fills in the real panel size
@@ -59,6 +64,7 @@ function M.restart_key(spec, _box)
         kind = "ascii", src = spec.src, tool = spec.tool, tool_cmd = spec.tool_cmd, symbols = spec.symbols,
         colors = spec.colors, fps = spec.fps, args = spec.args, fit = spec.fit,
         profile = spec.profile.id, layer = spec.layer, cwd = spec.cwd, env = spec.env,
+        recolor = spec.recolor, -- new in v0.3, only when set
     }))
 end
 

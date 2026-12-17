@@ -3,6 +3,8 @@
 -- the valid rest still runs.
 
 local drivers = require("hyprdesk.drivers")
+local palette = require("hyprdesk.palette")
+local card = require("hyprdesk.card")
 
 local M = {}
 
@@ -16,7 +18,7 @@ local M = {}
 ---@field scene_rules any
 ---@field failed table<string, boolean>  element ids that did not validate (already reported)
 ---@field kitty {config: string}
----@field palette string|table
+---@field palette hyprdesk.Palette
 ---@field debug boolean
 ---@field bin string|nil
 ---@field errors string[]
@@ -57,8 +59,6 @@ local COMMON = {
     inactive = { "hide", "stop" },
     restart = { "on-failure", "always", "never" },
 }
-
-local LATER = { card = "v0.3" }
 
 ---`glass = true | { tint = "#RRGGBB", alpha = 0.25 }` → { tint?, alpha } or false (SPEC §9.1).
 ---@param g any
@@ -164,10 +164,10 @@ local function normalize_common(spec, id, cfg)
     if spec.z ~= nil and math.type(spec.z) ~= "integer" then
         error("z must be an integer", 0)
     end
-    for field, version in pairs(LATER) do
-        if spec[field] then
-            cfg.warnings[#cfg.warnings + 1] = ("element %s: %s arrives in %s and is ignored for now"):format(id, field, version)
-        end
+    spec.card = card.validate(spec.card)
+    if spec.card and spec.kind == "wallpaper" then
+        cfg.warnings[#cfg.warnings + 1] = ("%s: card has no effect on a wallpaper"):format(id)
+        spec.card = false
     end
 end
 
@@ -244,7 +244,7 @@ end
 function M.normalize(opts)
     ---@type hyprdesk.Config
     local cfg = {
-        elements = {}, order = {}, rules = {}, kitty = { config = "user" }, palette = "kitty",
+        elements = {}, order = {}, rules = {}, kitty = { config = "user" }, palette = palette.normalize("kitty"),
         debug = false, errors = {}, warnings = {}, failed = {},
     }
     if type(opts) ~= "table" then
@@ -272,10 +272,11 @@ function M.normalize(opts)
             cfg.kitty.config = opts.kitty.config or "user"
         end
     end
-    if opts.palette ~= nil then
-        if opts.palette ~= "kitty" then
-            cfg.warnings[#cfg.warnings + 1] = "palette: only \"kitty\" in v0.1 (tables and wallust arrive in v0.3)"
-        end
+    local pok, p = pcall(palette.normalize, opts.palette)
+    if pok then
+        cfg.palette = p
+    else
+        cfg.errors[#cfg.errors + 1] = tostring(p) .. "; using \"kitty\""
     end
     local defaults = opts.defaults or {}
     if type(defaults) ~= "table" then

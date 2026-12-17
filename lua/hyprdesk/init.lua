@@ -15,7 +15,7 @@ local reconcile = require("hyprdesk.reconcile")
 
 local M = {}
 
-M.VERSION = "0.2.0-dev"
+M.VERSION = "0.3.0-dev"
 M.MIN_HYPRLAND = "0.57"
 
 drivers.register("term", require("hyprdesk.drivers.term"))
@@ -354,7 +354,8 @@ function M.status_text()
     return ok and r or ("hyprdesk: " .. tostring(r))
 end
 
----"WxH" of an element's box (used by `hyprdesk prepare --element`).
+---"WxH" of what an element shows (used by `hyprdesk prepare --element`): its box, or with a
+---card drawn by its host the content inside the border and the padding.
 ---@param id string
 ---@return string
 function M.box_of(id)
@@ -362,7 +363,8 @@ function M.box_of(id)
     for _, iid in ipairs(e.order) do
         local inst = e.instances[iid]
         if inst.element == id then
-            return ("%dx%d"):format(inst.box.w, inst.box.h)
+            local b = inst.card and require("hyprdesk.card").inset(inst.box, inst.card) or inst.box
+            return ("%dx%d"):format(b.w, b.h)
         end
     end
     error("no element " .. tostring(id), 0)
@@ -388,6 +390,30 @@ local VERBS = {
     pause = "paused", resume = "resumed", toggle = "toggled", force = "forced to run",
     stop = "stopped", start = "started", restart = "restarting",
 }
+
+---Palette (SPEC §9.4). nil: which one and whether its colors are known; "reload": read the
+---colors again and apply them; "loaded": bin/hyprdesk-palette wrote new colors.
+---@param cmd? string
+---@return string|nil, string|nil
+function M.palette(cmd)
+    return call(function(e)
+        if cmd == "reload" then
+            e:palette_reload()
+            return "palette: reloading (" .. e.palette.source .. ")"
+        elseif cmd == "loaded" then
+            e:palette_loaded()
+            return "palette: ok"
+        elseif cmd ~= nil and cmd ~= "" then
+            error("palette: reload | loaded", 0)
+        end
+        local n = 0
+        for _ in pairs(e.colors or {}) do
+            n = n + 1
+        end
+        return ("palette: %s, %s"):format(e.palette.source .. (e.palette.file and (" (" .. e.palette.file .. ")") or ""),
+            e.colors and (n .. " colors") or "colors not read yet")
+    end)
+end
 
 ---Entry point for bin/hyprdesk: returns a line of text for the terminal.
 ---@param cmd string
@@ -435,6 +461,9 @@ function M.cli_impl(cmd, a, b)
         return r and ("scene: %s"):format(r) or ("error: " .. tostring(err))
     elseif cmd == "status" then
         return M.status_text()
+    elseif cmd == "palette" then
+        local r, err = M.palette(a)
+        return r or ("error: " .. tostring(err))
     elseif cmd == "box" then
         local ok, r = pcall(M.box_of, a)
         return ok and r or ("error: " .. tostring(r))

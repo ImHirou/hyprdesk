@@ -1,14 +1,16 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# hyprdesk-media: libmpv on a layer-shell surface of an exact box.
+# hyprdesk-media: libmpv on a layer-shell surface of an exact box (cards drawn by a shader).
+# hyprdesk-card: the card under a kitty-hosted element, drawn once on the CPU (no GPU, no mpv).
 #
 #   meson setup media/build media && meson compile -C media/build
 #
-# bin/hyprdesk-media runs media/build/hyprdesk-media when it exists, else the one in $PATH.
+# bin/hyprdesk-media and bin/hyprdesk-card run the programs from media/build when they exist,
+# else the ones in $PATH.
 
 project(
   'hyprdesk-media',
   'c',
-  version: '0.2.0',
+  version: '0.3.0',
   license: 'GPL-3.0-or-later',
   meson_version: '>= 0.60',
   default_options: ['c_std=gnu11', 'warning_level=2', 'buildtype=release'],
@@ -42,11 +44,20 @@ gen_h = generator(
   arguments: ['client-header', '@INPUT@', '@OUTPUT@'],
 )
 
+protocols = [gen_c.process(xmls), gen_h.process(xmls)]
+
 executable(
   'hyprdesk-media',
   'hyprdesk-media.c',
-  gen_c.process(xmls),
-  gen_h.process(xmls),
+  protocols,
   dependencies: [wl_client, wl_egl, egl, mpv, m],
+  install: true,
+)
+
+executable(
+  'hyprdesk-card',
+  'hyprdesk-card.c',
+  protocols,
+  dependencies: [wl_client, m],
   install: true,
 )

@@ -46,6 +46,7 @@ function M.restart_key(spec, box)
     return proc.hash(proc.canon({
         kind = "image", src = spec.src, fit = spec.fit, w = box.w, h = box.h,
         profile = spec.profile.id, layer = spec.layer, glass = spec.glass or nil,
+        recolor = spec.recolor, -- new in v0.3, only when set
     }))
 end
 

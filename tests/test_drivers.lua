@@ -143,6 +143,16 @@ T.test("ascii: hyprdesk-ascii with options", function()
     T.eq(gif.spec.media, "anim")
 end)
 
+T.test("ascii: a link is a video drawn as characters", function()
+    local url = "https://www.youtube.com/watch?v=aqz-KE-bpKQ"
+    local inst, d = make("bunny", desk.ascii({ src = url, box = { x = 0, y = 0, w = 800, h = 600 }, fps = 12 }))
+    T.eq(inst.spec.media, "video")
+    T.ok(not inst.spec.static, "a link animates")
+    T.contains(d.spawn(inst), "/opt/hd/bin/hyprdesk-ascii --colors full --fit contain --symbols ascii --fps 12 --tool chafa -- '" .. url .. "'")
+    local cfg = config.normalize({ elements = { x = desk.ascii({ src = "ftp://h/a.mp4", box = { x = 0, y = 0, w = 1, h = 1 } }) } })
+    T.contains(cfg.errors[1], "only http(s) links")
+end)
+
 T.test("ascii: tool function gets placeholders for the panel size", function()
     local inst, d = make("j", desk.ascii({
         src = "/p.jpg", box = { x = 0, y = 0, w = 10, h = 10 },
@@ -300,7 +310,7 @@ T.test("glass: kitty underlay at run time, blur by layer rule; media fill", func
     local r = d.ready(inst)
     local sock = "unix:" .. state.path("kitty-" .. inst.spec.profile.id .. ".sock")
     T.contains(r, "( kitten @ --to " .. sock .. " set-colors --match pid:42 'background=#0E0819' && kitten @ --to "
-        .. sock .. " set-background-opacity --match pid:42 0.3 ) &")
+        .. sock .. " set-background-opacity --match pid:42 0.3; c0=$(", "glass first, then color0 (one job, in order)")
     T.contains(r, "transparent_background_colors=$c0@0.3")
     T.contains(d.ready(plain and make("q", desk.term({ cmd = { "x" }, box = { x = 0, y = 0, w = 1, h = 1 } }), { pid = 1 })), "$c0@0\"")
     local v, vd = make("v", desk.video({ src = "/v.mp4", host = "media", fit = "contain", box = { x = 0, y = 0, w = 10, h = 10 }, glass = true }))

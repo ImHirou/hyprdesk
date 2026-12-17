@@ -36,6 +36,8 @@ desk.setup({
         sysmon = desk.term({
             cmd = { "btop" },
             box = desk.region.right({ padding = "10%" }),
+            interactive = true, -- a click gives btop the keyboard; the mouse works inside it
+            card = true,
         }),
     },
 

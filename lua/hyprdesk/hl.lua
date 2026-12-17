@@ -160,6 +160,7 @@ end
 ---@field y integer
 ---@field w integer
 ---@field h integer
+---@field mapped boolean   false: the surface exists but is not shown (a hidden kitty panel)
 
 ---@param l HL.LayerSurface
 ---@return hyprdesk.Layer
@@ -172,6 +173,7 @@ function M.norm_layer(l)
         y = num(l.y, 0),
         w = num(l.w, 0),
         h = num(l.h, 0),
+        mapped = l.mapped ~= false,
     }
 end
 
@@ -243,6 +245,18 @@ function M.windows()
         out[#out + 1] = norm_window(w)
     end
     return out
+end
+
+---Pointer position in layout coordinates (logical px), or nil.
+---@return number|nil x, number|nil y
+function M.cursor()
+    local ok, p = pcall(function()
+        return api().get_cursor_pos()
+    end)
+    if not ok or p == nil then
+        return nil, nil
+    end
+    return pair(p, "x", "y")
 end
 
 ---@return hyprdesk.Window|nil

@@ -5,7 +5,9 @@
 # Starts a hyprdesk element program:
 #   - marks the environment with HYPRDESK_INSTANCE / HYPRDESK_HASH (hyprdesk checks this
 #     mark in /proc/<pid>/environ before it ever signals a PID);
-#   - writes $XDG_RUNTIME_DIR/hyprdesk/<instance>.pid;
+#   - writes $XDG_RUNTIME_DIR/hyprdesk/<instance>.pid: "<pid> <starttime> <hash>". The start
+#     time identifies the process when its environ cannot be read (a program with file
+#     capabilities, like btop, is not dumpable: /proc/<pid>/environ belongs to root);
 #   - execs the program, so the PID stays the same.
 # --once: run the program, then keep its output on screen (sleep forever).
 # --token: start only if $XDG_RUNTIME_DIR/hyprdesk/<instance>.token still holds T. A start
@@ -48,7 +50,14 @@ if [ -n "$token" ] && [ "$(cat "$dir/$inst.token" 2>/dev/null)" != "$token" ]; t
     echo "hyprdesk-run: $inst: stale start (token $token), exiting" >&2
     exit 0
 fi
-echo $$ > "$dir/$inst.pid.tmp" && mv -f "$dir/$inst.pid.tmp" "$dir/$inst.pid"
+# field 22 of /proc/<pid>/stat; the name in parentheses may hold spaces (a function: its own $@)
+starttime() {
+    s=$(cat "/proc/$1/stat") || return 1
+    # shellcheck disable=SC2086
+    set -- ${s##*) }
+    echo "${20}"
+}
+echo "$$ $(starttime $$) $hash" > "$dir/$inst.pid.tmp" && mv -f "$dir/$inst.pid.tmp" "$dir/$inst.pid"
 
 if [ -n "$cwd" ]; then
     cd "$cwd" || exit 1

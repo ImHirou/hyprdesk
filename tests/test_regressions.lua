@@ -226,3 +226,39 @@ T.test("title rules re-evaluate on window.title", function()
     fake.settle(100)
     T.eq(st("m").state, "paused")
 end)
+
+-- 2026-12-17, showcase tour: setup() again before the first start wrote its pid file
+local function live_procs(fake, id)
+    local out = {}
+    for _, p in pairs(fake.procs) do
+        if p.id == id then
+            out[#out + 1] = p
+        end
+    end
+    return out
+end
+
+T.test("setup() twice while an element is starting: one process, not two", function()
+    local d = desk()
+    local fake = F.install()
+    d.setup({ elements = { clock = term() }, bin = "/b" })
+    fake.emit("hyprland.start") -- the start is queued: no pid file yet
+    d.setup({ elements = { clock = term() }, bin = "/b" }) -- a config saved twice, a dev reload
+    fake.settle(1500)
+    T.eq(#live_procs(fake, "clock@eDP-1"), 1, "one process")
+    T.eq(st("clock").state, "running")
+    T.eq(st("clock").pid, live_procs(fake, "clock@eDP-1")[1].pid, "the engine knows it")
+end)
+
+T.test("setup() with a new config while the old one is starting: restarted once it is up", function()
+    local d = desk()
+    local fake = F.install()
+    d.setup({ elements = { clock = term() }, bin = "/b" })
+    fake.emit("hyprland.start")
+    d.setup({ elements = { clock = d.term({ cmd = { "tty-clock", "-s" }, box = { x = 0, y = 0, w = 300, h = 200 } }) }, bin = "/b" })
+    fake.settle(3000)
+    local procs = live_procs(fake, "clock@eDP-1")
+    T.eq(#procs, 1, "the old start is stopped, not left behind")
+    T.eq(st("clock").state, "running")
+    T.eq(procs[1].pid, st("clock").pid)
+end)

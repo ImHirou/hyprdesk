@@ -1,0 +1,11 @@
+-- WS 10 · cards, glass, palette and rules
+rain = desk.term({ cmd = desk.preset.cmatrix({ rainbow = true }), tags = { "demo" },
+    glass = { tint = "#0E0819", alpha = 0.25 }, card = { radius = 28, border = { 1, "foreground" } } }),
+soup = desk.term({ cmd = { "life.py" }, tags = { "demo" }, card = { radius = 4, border = { 3, "accent" }, shadow = 40 } }),
+mark = desk.ascii({ src = logo, colors = "palette", tags = { "demo" }, card = { radius = 40, fill = "color5", alpha = 0.18 } }),
+
+palette = { wallust = "palette.conf" },  -- new colors: every element recolors, no restart
+
+rules = {
+    { when = { covered = { threshold = 0.5 } }, pause = "@demo" },  -- a window over one: only it pauses
+},
